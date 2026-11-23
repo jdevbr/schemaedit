@@ -1,0 +1,20 @@
+{
+  "code": "CAD_PROGRAMAS",
+  "finished": true,
+  "reviewed": true,
+  "situationCode": "004A",
+  "type": "014C",
+  "process": "161C",
+  "labels": [{ "label": "Programas", "language": "916PT-BR" }],
+  "auditory": { "changeOperator": "Admin", "changeDate": "2026-09-15T13:05:01.583Z", "customAuditFlag": "preserve-me" },
+  "sqlInstruction": {
+    "tableName": "programs",
+    "tableJoins": [],
+    "fields": [
+      { "name": "code", "alias": "Código", "fieldtype": "918TX", "required": true, "grid": true, "primary": true, "order": 1, "editmode": "919SL", "insertmode": "919LE", "tabs": ["general"], "unknownPolicy": { "keep": true } },
+      { "name": "allowTargeting", "alias": "Permitir segmentação", "fieldtype": "918OBJ", "required": false, "order": 2, "editmode": "919LE", "insertmode": "919LE", "tabs": ["general"], "subFields": [{ "name": "enabledAllowTargeting", "alias": "Ativar?", "fieldtype": "918CKB", "required": false, "order": 1 }] },
+      { "name": "segmentations", "alias": "Segmentações", "fieldtype": "918ARR_OBJ", "required": false, "order": 3, "editmode": "919LE", "insertmode": "919LE", "tabs": ["segmentacao"], "dependsFrom": { "field": "allowTargeting.enabledAllowTargeting", "value": "true" }, "subFields": [{ "name": "categoryName", "alias": "Nome da Categoria", "fieldtype": "918TX", "required": false, "order": 1, "length": 100 }, { "name": "subcategories", "alias": "Subcategorias", "fieldtype": "918ARR_OBJ", "required": false, "order": 2, "subFields": [{ "name": "code", "alias": "Código", "fieldtype": "918TX", "required": false, "order": 1, "length": 50 }] }] }
+    ]
+  },
+  "actions": [{ "type": "INSERT", "formFields": [{ "name": "code", "fieldtype": "918TX", "alias": "Código", "insertmode": "919SL", "editmode": "919LE" }] }, { "type": "DELETE", "formFields": [{ "name": "code", "fieldtype": "918TX" }] }]
+}

@@ -1,0 +1,18 @@
+{
+  "name": "schema-editor",
+  "private": true,
+  "packageManager": "pnpm@10.18.0",
+  "scripts": {
+    "dev": "concurrently -k -n API,WEB -c cyan,green \"PORT=4000 pnpm --filter @schema/api dev\" \"pnpm --filter @schema/web dev -- --host 0.0.0.0\"",
+    "dev:web": "pnpm --filter @schema/web dev -- --host 0.0.0.0",
+    "dev:api": "pnpm --filter @schema/api dev",
+    "build": "pnpm -r build",
+    "check": "pnpm -r check",
+    "test": "pnpm --filter @schema/shared test",
+    "install:all": "pnpm install"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1",
+    "typescript": "^5.9.3"
+  }
+}

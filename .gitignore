@@ -1,0 +1,10 @@
+node_modules/
+**/node_modules/
+dist/
+coverage/
+apps/api/.connection.json
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
