@@ -16,5 +16,44 @@
       { "name": "segmentations", "alias": "Segmentações", "fieldtype": "918ARR_OBJ", "required": false, "order": 3, "editmode": "919LE", "insertmode": "919LE", "tabs": ["segmentacao"], "dependsFrom": { "field": "allowTargeting.enabledAllowTargeting", "value": "true" }, "subFields": [{ "name": "categoryName", "alias": "Nome da Categoria", "fieldtype": "918TX", "required": false, "order": 1, "length": 100 }, { "name": "subcategories", "alias": "Subcategorias", "fieldtype": "918ARR_OBJ", "required": false, "order": 2, "subFields": [{ "name": "code", "alias": "Código", "fieldtype": "918TX", "required": false, "order": 1, "length": 50 }] }] }
     ]
   },
-  "actions": [{ "type": "INSERT", "formFields": [{ "name": "code", "fieldtype": "918TX", "alias": "Código", "insertmode": "919SL", "editmode": "919LE" }] }, { "type": "DELETE", "formFields": [{ "name": "code", "fieldtype": "918TX" }] }]
+  "actions": [
+    {
+      "type": "INSERT",
+      "formFields": [
+        { "name": "code", "fieldtype": "918TX", "alias": "Código", "insertmode": "919SL", "editmode": "919LE", "tabs": ["general"] },
+        {
+          "name": "allowTargeting",
+          "fieldtype": "918OBJ",
+          "alias": "Permitir segmentação",
+          "tabs": ["segmentacao"],
+          "subFields": [{ "name": "enabledAllowTargeting", "fieldtype": "918CKB", "alias": "Ativar?" }]
+        },
+        {
+          "name": "segmentations",
+          "fieldtype": "918ARR_OBJ",
+          "tabs": ["segmentacao"],
+          "dependsFrom": { "field": "allowTargeting.enabledAllowTargeting", "value": "true" },
+          "subFields": [{ "name": "categoryName", "fieldtype": "918TX", "alias": "Nome" }]
+        }
+      ],
+      "actions": [
+        {
+          "type": "INSERT",
+          "sqlInstruction": {
+            "tableName": "programs",
+            "fields": [
+              { "name": "code", "fieldtype": "918TX", "required": true, "primary": true },
+              {
+                "name": "allowTargeting",
+                "fieldtype": "918OBJ",
+                "required": false,
+                "subFields": [{ "name": "enabledAllowTargeting", "fieldtype": "918CKB", "required": false }]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    { "type": "DELETE", "formFields": [{ "name": "code", "fieldtype": "918TX" }] }
+  ]
 }

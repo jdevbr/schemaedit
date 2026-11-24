@@ -1,19 +1,134 @@
 import { create } from 'zustand';
-import type { ProgramDocument } from '@schema/shared';
-type Store = { loaded: ProgramDocument | null; draft: ProgramDocument | null; drafts: Record<string, ProgramDocument>; selectedPath: string | null; dirty: boolean; setProgram: (program: ProgramDocument) => void; updateDraft: (draft: ProgramDocument) => void; select: (path: string | null) => void; discard: () => void; discardDraftForCode: (code: string) => void; saved: (program: ProgramDocument) => void };
+import { documentFieldSignature, type ProgramDocument } from '@schema/shared';
+
+type Store = {
+  loaded: ProgramDocument | null;
+  draft: ProgramDocument | null;
+  drafts: Record<string, ProgramDocument>;
+  bases: Record<string, string | undefined>;
+  baseChangeDate: string | undefined;
+  selectedPath: string | null;
+  dirty: boolean;
+  confirmedRemovals: Set<string>;
+  staleDraftDiscarded: string | null;
+  setProgram: (program: ProgramDocument) => void;
+  updateDraft: (draft: ProgramDocument) => void;
+  select: (path: string | null) => void;
+  discard: () => void;
+  discardDraftForCode: (code: string) => void;
+  saved: (program: ProgramDocument) => void;
+  confirmRemoval: (path: string, descendantPaths?: string[]) => void;
+  clearStaleNotice: () => void;
+};
+
 const clone = <T,>(value: T): T => structuredClone(value);
+const serverChangeDateString = (program: ProgramDocument): string => String(program.auditory?.changeDate ?? '');
+
 export const useProgramStore = create<Store>((set, get) => ({
-  loaded: null, draft: null, drafts: {}, selectedPath: null, dirty: false,
-  setProgram: (program) => set((state) => { const draft = state.drafts[program.code] ?? clone(program); return { loaded: clone(program), draft, selectedPath: null, dirty: JSON.stringify(draft) !== JSON.stringify(program) }; }),
-  updateDraft: (draft) => set((state) => ({ draft, drafts: { ...state.drafts, [draft.code]: clone(draft) }, dirty: JSON.stringify(draft) !== JSON.stringify(get().loaded) })),
+  loaded: null,
+  draft: null,
+  drafts: {},
+  bases: {},
+  baseChangeDate: undefined,
+  selectedPath: null,
+  dirty: false,
+  confirmedRemovals: new Set(),
+  staleDraftDiscarded: null,
+  setProgram: (program) => set((state) => {
+    const loaded = clone(program);
+    const code = program.code;
+    const cached = state.drafts[code];
+    const loadedSignature = documentFieldSignature(loaded);
+    const serverDate = serverChangeDateString(loaded);
+    let staleDraftDiscarded: string | null = null;
+    let draft = clone(program);
+    const drafts = { ...state.drafts };
+    const bases = { ...state.bases };
+    let baseChangeDate: string | undefined;
+    if (cached) {
+      const cachedSignature = documentFieldSignature(cached);
+      const priorBase = bases[code];
+      if (cachedSignature !== loadedSignature) {
+        staleDraftDiscarded = code;
+        delete drafts[code];
+        bases[code] = serverDate;
+        baseChangeDate = serverDate;
+      } else if (priorBase !== undefined && priorBase !== serverDate) {
+        staleDraftDiscarded = code;
+        delete drafts[code];
+        bases[code] = serverDate;
+        baseChangeDate = serverDate;
+      } else {
+        draft = clone(cached);
+        bases[code] = priorBase !== undefined ? priorBase : serverDate;
+        baseChangeDate = bases[code];
+      }
+    } else {
+      bases[code] = serverDate;
+      baseChangeDate = serverDate;
+    }
+    return {
+      loaded,
+      draft,
+      drafts,
+      bases,
+      baseChangeDate,
+      selectedPath: null,
+      dirty: JSON.stringify(draft) !== JSON.stringify(loaded),
+      confirmedRemovals: new Set<string>(),
+      staleDraftDiscarded,
+    };
+  }),
+  updateDraft: (draft) => set((state) => ({
+    draft,
+    drafts: { ...state.drafts, [draft.code]: clone(draft) },
+    dirty: JSON.stringify(draft) !== JSON.stringify(get().loaded),
+  })),
   select: (selectedPath) => set({ selectedPath }),
-  discard: () => { const loaded = get().loaded; if (loaded) set((state) => ({ draft: clone(loaded), drafts: { ...state.drafts, [loaded.code]: clone(loaded) }, dirty: false, selectedPath: null })); },
+  discard: () => {
+    const loaded = get().loaded;
+    if (loaded) set((state) => {
+      const code = loaded.code;
+      const base = serverChangeDateString(loaded);
+      return {
+        draft: clone(loaded),
+        drafts: { ...state.drafts, [code]: clone(loaded) },
+        bases: { ...state.bases, [code]: base },
+        baseChangeDate: base,
+        dirty: false,
+        selectedPath: null,
+        confirmedRemovals: new Set<string>(),
+      };
+    });
+  },
   discardDraftForCode: (code) => set((state) => {
     const drafts = { ...state.drafts };
     delete drafts[code];
-    return state.loaded?.code === code || state.draft?.code === code
-      ? { drafts, loaded: null, draft: null, dirty: false, selectedPath: null }
-      : { drafts };
+    const bases = { ...state.bases };
+    delete bases[code];
+    const clearingActive = state.loaded?.code === code || state.draft?.code === code;
+    return clearingActive
+      ? { drafts, bases, baseChangeDate: undefined, loaded: null, draft: null, dirty: false, selectedPath: null, confirmedRemovals: new Set<string>() }
+      : { drafts, bases };
   }),
-  saved: (program) => set((state) => ({ loaded: clone(program), draft: clone(program), drafts: { ...state.drafts, [program.code]: clone(program) }, dirty: false })),
+  saved: (program) => set((state) => {
+    const code = program.code;
+    const base = serverChangeDateString(program);
+    return {
+      loaded: clone(program),
+      draft: clone(program),
+      drafts: { ...state.drafts, [code]: clone(program) },
+      bases: { ...state.bases, [code]: base },
+      baseChangeDate: base,
+      dirty: false,
+      confirmedRemovals: new Set<string>(),
+    };
+  }),
+  confirmRemoval: (path, descendantPaths = []) => set((state) => {
+    const next = new Set(state.confirmedRemovals);
+    next.add(path);
+    for (const child of descendantPaths) next.add(child);
+    return { confirmedRemovals: next };
+  }),
+  clearStaleNotice: () => set({ staleDraftDiscarded: null }),
 }));

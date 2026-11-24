@@ -4,11 +4,11 @@ import { MongoClient, type Db, type Document } from 'mongodb';
 import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { isRecord, mergeFieldsByName, syncActions, validateProgram, type ProgramDocument, type SchemaField } from '@schema/shared';
+import { buildProgramForSave, isRecord, validateDependsFromAcrossCopies, validateProgram, validateSaveGuardrails, type ProgramDocument, type SchemaField } from '@schema/shared';
 
 const app = express();
 const port = Number(process.env.PORT ?? 4000);
-const webOrigin = process.env.WEB_ORIGIN ?? 'http://localhost:3000';
+const webOrigin = process.env.WEB_ORIGIN ?? 'http://localhost:5173';
 const connectionPath = resolve(process.env.CONNECTION_FILE ?? new URL('../.connection.json', import.meta.url).pathname);
 app.use(cors({ origin: webOrigin, credentials: false }));
 app.use(express.json({ limit: '5mb' }));
@@ -32,7 +32,10 @@ function hostFor(uri: string): string {
 async function readConfig(): Promise<ConnectionConfig | null> {
   try {
     const value = JSON.parse(await readFile(connectionPath, 'utf8')) as ConnectionConfig;
-    return validMongoUri(value.uri) ? value : null;
+    if (!validMongoUri(value.uri)) return null;
+    if (typeof value.database !== 'string' || !value.database.trim()) return null;
+    if (typeof value.collection !== 'string' || !value.collection.trim()) return null;
+    return value;
   } catch { return null; }
 }
 function publicState(value: ConnectionConfig | null): PublicConnection {
@@ -66,7 +69,7 @@ app.post('/api/connection/test', async (req, res) => {
   try {
     client = new MongoClient(uri.trim(), { serverSelectionTimeoutMS: 9000, connectTimeoutMS: 9000, appName: 'AdminPlusSchemaEditor' });
     await client.connect();
-    const programs = await client.db(database.trim()).collection(collection.trim()).countDocuments({}, { limit: 100000 });
+    const programs = await client.db(database.trim()).collection(collection.trim()).countDocuments({});
     res.json({ ok: true, programs });
   } catch (error) { fail(res, error); }
   finally { await client?.close().catch(() => undefined); }
@@ -74,7 +77,7 @@ app.post('/api/connection/test', async (req, res) => {
 
 app.get('/api/connection', async (_req, res) => res.json(publicState(await readConfig())));
 app.post('/api/connection/test-saved', async (_req, res) => {
-  try { const { db, config } = await activeDb(); const programs = await db.collection(config.collection).countDocuments({}, { limit: 100000 }); res.json({ ok: true, programs }); }
+  try { const { db, config } = await activeDb(); const programs = await db.collection(config.collection).countDocuments({}); res.json({ ok: true, programs }); }
   catch (error) { fail(res, error, 503); }
 });
 app.put('/api/connection', async (req, res) => {
@@ -120,21 +123,35 @@ app.put('/api/programs/:code', async (req, res) => {
     if (!isRecord(req.body) || req.body.code !== req.params.code) {
       res.status(400).json({ errors: [{ path: 'code', message: 'O código da URL e do documento precisam ser iguais.' }] }); return;
     }
-    const candidate = req.body as ProgramDocument;
-    const issues = validateProgram(candidate, original as unknown as ProgramDocument);
+    const { schemaEditorMeta, ...bodyRest } = req.body as ProgramDocument & { schemaEditorMeta?: { confirmedRemovals?: string[] } };
+    const candidate = bodyRest as ProgramDocument;
+    const originalDoc = original as unknown as ProgramDocument;
+    const confirmedRemovals = new Set(Array.isArray(schemaEditorMeta?.confirmedRemovals) ? schemaEditorMeta!.confirmedRemovals.map(String) : []);
+    const issues = [...validateSaveGuardrails(candidate, originalDoc, confirmedRemovals), ...validateProgram(candidate, originalDoc)];
     if (issues.length) { res.status(400).json({ errors: issues }); return; }
-    const canonical = mergeFieldsByName((original.sqlInstruction?.fields ?? []) as SchemaField[], (candidate.sqlInstruction?.fields ?? []) as SchemaField[]);
-    const merged: Document = {
-      ...original,
-      labels: candidate.labels ?? original.labels,
-      _id: original._id,
-      code: original.code,
-      auditory: { ...(original.auditory ?? {}), changeDate: new Date(), changeOperator: config.operator },
-      sqlInstruction: { ...(original.sqlInstruction ?? {}), ...(Array.isArray(candidate.sqlInstruction?.tabs) ? { tabs: candidate.sqlInstruction.tabs } : {}), fields: canonical },
-      actions: syncActions(canonical, (original.actions ?? []) as ProgramDocument['actions']),
-    };
-    for (const key of ['situationCode', 'type', 'process', 'finished', 'reviewed']) merged[key] = original[key];
-    const result = await collection.replaceOne({ _id: original._id }, merged);
+    const expectedChangeDate = candidate.auditory?.changeDate;
+    if (expectedChangeDate !== undefined && original.auditory?.changeDate !== undefined) {
+      const expected = new Date(expectedChangeDate).getTime();
+      const current = new Date(original.auditory.changeDate).getTime();
+      if (!Number.isNaN(expected) && !Number.isNaN(current) && expected !== current) {
+        res.status(409).json({ error: 'O documento mudou durante a edição; recarregue e tente novamente.' });
+        return;
+      }
+    }
+    const merged = buildProgramForSave(originalDoc, candidate, config.operator) as Document;
+    const mergedProgram = merged as unknown as ProgramDocument;
+    const canonical = (mergedProgram.sqlInstruction?.fields ?? []) as SchemaField[];
+    const copyIssues = validateDependsFromAcrossCopies(canonical, mergedProgram.actions);
+    if (copyIssues.length) { res.status(400).json({ errors: copyIssues }); return; }
+    const replaceFilter: Record<string, unknown> = { _id: original._id };
+    const originalChangeDate = original.auditory?.changeDate;
+    if (
+      originalChangeDate instanceof Date
+      || (typeof originalChangeDate === 'string' && !Number.isNaN(Date.parse(originalChangeDate)))
+    ) {
+      replaceFilter['auditory.changeDate'] = originalChangeDate;
+    }
+    const result = await collection.replaceOne(replaceFilter, merged);
     if (!result.matchedCount) { res.status(409).json({ error: 'O documento mudou durante a edição; recarregue e tente novamente.' }); return; }
     res.json({ ok: true, code: req.params.code });
   } catch (error) { fail(res, error, 500); }

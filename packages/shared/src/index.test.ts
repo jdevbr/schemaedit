@@ -1,5 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { mergeFieldsByName, syncActions, validateProgram, type ProgramDocument, type SchemaField } from './index';
+import {
+  buildProgramForSave,
+  mergeFieldFromJson,
+  diffFieldTreePaths,
+  mergeFieldsByName,
+  mergeLabelsByLanguage,
+  mergeTabsByCode,
+  validateProgram,
+  validateSaveGuardrails,
+  copyChangedKeys,
+  changedFieldKeys,
+  EDITABLE_FIELD_KEYS,
+  type ProgramDocument,
+  type SchemaField,
+  type TabDeclaration,
+} from './index';
 const base = (fields: SchemaField[]): ProgramDocument => ({ code: 'P', sqlInstruction: { tableName: 'programs', tableJoins: [], fields } });
 const field = (name: string, fieldtype = '918TX', extras: Record<string, unknown> = {}): SchemaField => ({ name, alias: name, fieldtype, required: false, insertmode: '919LE', editmode: '919LE', ...extras });
 describe('validateProgram', () => {
@@ -22,7 +37,8 @@ describe('validateProgram', () => {
     expect(validateProgram(base([field('active', '918CKB', { list: [{ id: 'x', description: 'Ativo' }] })])).some((x) => x.path.endsWith('.list'))).toBe(true);
   });
   it('retorna issue controlado para checkbox.list presente mas não-array', () => {
-    for (const list of [null, 'invalid', { id: 'S', description: 'checked' }, 42]) {
+    expect(validateProgram(base([field('active', '918CKB', { list: null })]))).toHaveLength(0);
+    for (const list of ['invalid', { id: 'S', description: 'checked' }, 42]) {
       const issues = validateProgram(base([field('active', '918CKB', { list })]));
       expect(issues.some((x) => x.path === 'active.list')).toBe(true);
     }
@@ -68,16 +84,140 @@ describe('validateProgram', () => {
     const document = base([field('settings', '918OBJ', { subFields: [field('detail', '918TX', { tabs: ['nestedTab'] })] })]);
     expect(validateProgram(document)).toHaveLength(0);
   });
+  it('recusa máscara CUSTOM ou custom', () => {
+    expect(validateProgram(base([field('doc', '918TX', { mask: 'CUSTOM' })])).some((x) => x.path === 'doc.mask')).toBe(true);
+    expect(validateProgram(base([field('doc', '918TX', { mask: 'custom' })])).some((x) => x.path === 'doc.mask')).toBe(true);
+  });
+  it('recusa aba desconhecida quando document.tabs é não vazio', () => {
+    const document = base([field('title', '918TX', { tabs: ['unknown'] })]);
+    document.tabs = [{ code: 'general' }];
+    document.sqlInstruction!.tabs = [{ code: 'general' }];
+    expect(validateProgram(document).some((x) => x.path === 'title.tabs')).toBe(true);
+  });
+  it('dependsFrom exige caminho exato e não aceita sufixo ambíguo', () => {
+    const ambiguous = base([
+      field('groupA', '918OBJ', { subFields: [field('name')] }),
+      field('groupB', '918OBJ', { subFields: [field('name')] }),
+      field('child', '918TX', { dependsFrom: { field: 'name', value: 'true' } }),
+    ]);
+    expect(validateProgram(ambiguous).some((x) => x.path === 'child.dependsFrom.field')).toBe(true);
+    const exact = base([
+      field('groupA', '918OBJ', { subFields: [field('other')] }),
+      field('group', '918OBJ', { subFields: [field('name')] }),
+      field('child', '918TX', { dependsFrom: { field: 'group.name', value: 'true' } }),
+    ]);
+    expect(validateProgram(exact)).toHaveLength(0);
+  });
+  it('dependsFrom aceita sufixo único sem ponto (enabled* no grupo)', () => {
+    const document = base([
+      field('settings', '918OBJ', { subFields: [field('enabledSettings', '918CKB'), field('detail', '918TX', { dependsFrom: { field: 'enabledSettings', value: 'true' } })] }),
+    ]);
+    expect(validateProgram(document)).toHaveLength(0);
+  });
+  it('dependsFrom enabled aponta para o irmão do grupo mesmo com outros enabled na árvore', () => {
+    const document = base([
+      field('allowChallenges', '918OBJ', { subFields: [field('enabled', '918CKB')] }),
+      field('loginSocial', '918OBJ', { subFields: [field('msal', '918OBJ', { subFields: [field('enabled', '918CKB'), field('clientId', '918TX', { dependsFrom: { field: 'enabled', value: 'true' } })] })] }),
+    ]);
+    expect(validateProgram(document)).toHaveLength(0);
+  });
+  it('lista os candidatos quando enabled não está no grupo', () => {
+    const document = base([
+      field('allowChallenges', '918OBJ', { subFields: [field('enabled', '918CKB')] }),
+      field('preRegistration', '918OBJ', { subFields: [field('enabled', '918CKB')] }),
+      field('clientId', '918TX', { dependsFrom: { field: 'enabled', value: 'true' } }),
+    ]);
+    const issue = validateProgram(document).find((x) => x.path === 'clientId.dependsFrom.field');
+    expect(issue?.message).toContain('allowChallenges.enabled');
+    expect(issue?.message).toContain('preRegistration.enabled');
+  });
 });
-describe('syncActions', () => {
-  it('sincroniza ações de leitura e preserva unknown fields, enquanto delete mantém seu subconjunto', () => {
-    const canonical = [field('name'), field('newField'), field('settings', '918OBJ', { subFields: [field('oldChild'), field('newChild')] })];
-    const actions = [{ type: 'INSERT', formFields: [field('name', '918TX', { custom: 1 })] }, { type: 'DELETE', formFields: [field('name'), field('settings', '918OBJ', { subFields: [field('oldChild')] })] }];
-    const synced = syncActions(canonical, actions)!;
-    expect(synced[0].formFields?.map((f) => f.name)).toEqual(['name', 'newField', 'settings']);
-    expect(synced[0].formFields?.[0].custom).toBe(1);
-    expect(synced[1].formFields?.map((f) => f.name)).toEqual(['name', 'settings']);
-    expect(synced[1].formFields?.[1].subFields?.map((f) => f.name)).toEqual(['oldChild']);
+describe('buildProgramForSave — listas independentes', () => {
+  it('salvar a listagem não altera formFields nem a gravação', () => {
+    const original = base([field('code'), field('name')]);
+    original.actions = [{
+      type: 'INSERT',
+      customHandler: 'KEEP',
+      formFields: [field('code', '918TX', { alias: 'Código', tabs: ['general'], lookupQuery: 'SELECT 1' })],
+      actions: [{ type: 'INSERT', sqlInstruction: { tableName: 't', fields: [field('code', '918TX', { alias: 'Código SQL' })] } }],
+    }, {
+      type: 'DELETE',
+      formFields: [field('code', '918TX', { hidden: true })],
+    }];
+    const candidate = structuredClone(original);
+    candidate.sqlInstruction!.fields = [...(candidate.sqlInstruction!.fields ?? []), field('extra')];
+    const saved = buildProgramForSave(original, candidate, 'Schema Editor');
+    expect(saved.sqlInstruction?.fields?.map((item) => item.name)).toEqual(['code', 'name', 'extra']);
+    expect(saved.actions?.[0].formFields?.map((item) => item.name)).toEqual(['code']);
+    expect(saved.actions?.[0].formFields?.[0].alias).toBe('Código');
+    expect(saved.actions?.[0].formFields?.[0].tabs).toEqual(['general']);
+    expect(saved.actions?.[0].formFields?.[0].lookupQuery).toBe('SELECT 1');
+    expect((saved.actions?.[0] as { customHandler?: string }).customHandler).toBe('KEEP');
+    const sql = (saved.actions?.[0] as { actions: Array<{ sqlInstruction: { fields: SchemaField[] } }> }).actions[0].sqlInstruction.fields;
+    expect(sql.map((item) => item.name)).toEqual(['code']);
+    expect(sql[0].alias).toBe('Código SQL');
+    expect(saved.actions?.[1].formFields?.map((item) => item.name)).toEqual(['code']);
+  });
+
+  it('salvar uma ação não altera a listagem nem as outras ações', () => {
+    const original = base([field('code', '918TX', { alias: 'Código' })]);
+    original.actions = [
+      { action: 'INSERT', formFields: [field('code', '918TX', { alias: 'Código' })] },
+      { action: 'UPDATE', formFields: [field('code', '918TX', { alias: 'Código' })] },
+    ];
+    const candidate = structuredClone(original);
+    candidate.actions![0].formFields![0].alias = 'Campanha do programa';
+    const saved = buildProgramForSave(original, candidate, 'Schema Editor');
+    expect(saved.sqlInstruction?.fields?.[0].alias).toBe('Código');
+    expect(saved.actions?.[0].formFields?.[0].alias).toBe('Campanha do programa');
+    expect(saved.actions?.[1].formFields?.[0].alias).toBe('Código');
+  });
+
+  it('rejeita sequência de ações trocada e mantém as listas originais', () => {
+    const original = base([field('code')]);
+    original.actions = [
+      { type: 'INSERT', formFields: [field('code', '918TX', { alias: 'Inserir' })] },
+      { type: 'DELETE', formFields: [field('code', '918TX', { alias: 'Excluir' })] },
+    ];
+    const candidate = structuredClone(original);
+    candidate.actions = [candidate.actions![1], candidate.actions![0]];
+    expect(validateSaveGuardrails(candidate, original).some((issue) => issue.path === 'actions[0]')).toBe(true);
+    const saved = buildProgramForSave(original, candidate, 'Schema Editor');
+    expect(saved.actions?.[0].formFields?.[0].alias).toBe('Inserir');
+    expect(saved.actions?.[1].formFields?.[0].alias).toBe('Excluir');
+  });
+
+  it('mantém chave fora da allowlist ao salvar o formulário da ação', () => {
+    const original = base([field('code')]);
+    original.actions = [{ type: 'INSERT', formFields: [field('code', '918TX', { vendorFlag: 'keep' })] }];
+    const candidate = structuredClone(original);
+    candidate.actions![0].formFields![0].alias = 'Novo';
+    candidate.actions![0].formFields![0].vendorFlag = 'drop';
+    const saved = buildProgramForSave(original, candidate, 'Schema Editor');
+    expect(saved.actions?.[0].formFields?.[0].alias).toBe('Novo');
+    expect(saved.actions?.[0].formFields?.[0].vendorFlag).toBe('keep');
+  });
+});
+
+describe('copyChangedKeys', () => {
+  it('copia só o alias e não cria o campo onde ele não existe', () => {
+    const original = base([field('program', '918LKB', { alias: 'Programa', length: 100 })]);
+    original.actions = [
+      { action: 'INSERT', formFields: [field('program', '918LKB', { alias: 'Programa', length: 100, lookupQuery: 'SELECT 1' })] },
+      { action: 'UPDATE', formFields: [field('program', '918LKB', { alias: 'Programa', length: 50 })] },
+      { action: 'DELETE', formFields: [field('code', '918TX', { alias: 'Código' })] },
+    ];
+    const draft = structuredClone(original);
+    draft.actions![0].formFields![0].alias = 'Campanha do programa';
+    const keys = changedFieldKeys(original.actions![0].formFields![0], draft.actions![0].formFields![0], EDITABLE_FIELD_KEYS);
+    expect(keys).toEqual(['alias']);
+    const saved = copyChangedKeys(draft, 'action:0:form', 'program', keys, ['list', 'action:1:form', 'action:2:form']);
+    expect(saved.sqlInstruction?.fields?.[0].alias).toBe('Campanha do programa');
+    expect(saved.sqlInstruction?.fields?.[0].length).toBe(100);
+    expect(saved.actions?.[1].formFields?.[0].alias).toBe('Campanha do programa');
+    expect(saved.actions?.[1].formFields?.[0].length).toBe(50);
+    expect(saved.actions?.[0].formFields?.[0].lookupQuery).toBe('SELECT 1');
+    expect(saved.actions?.[2].formFields?.map((item) => item.name)).toEqual(['code']);
   });
 });
 describe('mergeFieldsByName', () => {
@@ -130,26 +270,157 @@ describe('mergeFieldsByName', () => {
     expect(result.protectedValue).toBe(42);
     expect(result.arbitrary).toBeUndefined();
   });
+
+  it('não persiste customMask e remove máscara CUSTOM/custom', () => {
+    const original = [field('title', '918TX', { customMask: '99.999', mask: 'CPF' })];
+    const edited = [field('title', '918TX', { customMask: 'new', mask: 'CUSTOM' })];
+    const result = mergeFieldsByName(original, edited)[0];
+    expect(result.customMask).toBeUndefined();
+    expect(result.mask).toBeUndefined();
+    const editedCustom = [field('title', '918TX', { mask: 'custom' })];
+    expect(mergeFieldsByName(original, editedCustom)[0].mask).toBeUndefined();
+  });
+
+  it('apaga dependsFrom, list e mask quando o candidato envia null', () => {
+    const original = [field('title', '918CKB', { mask: 'CPF', dependsFrom: { field: 'other', value: 'true' }, list: [{ id: 'S', description: 'checked' }, { id: 'N', description: 'unchecked' }] })];
+    const edited = [field('title', '918CKB', { mask: null, dependsFrom: null, list: null })];
+    const result = mergeFieldsByName(original, edited)[0];
+    expect(result.mask).toBeUndefined();
+    expect(result.dependsFrom).toBeUndefined();
+    expect(result.list).toBeUndefined();
+    expect('dependsFrom' in result).toBe(false);
+  });
+
+  it('aplica o JSON no campo canônico e preserva chave desconhecida', () => {
+    const current = field('clientId', '918TX', { defaultValue: 'abc', dependsFrom: { field: 'enabled', value: 'true' }, customMask: '99', mask: 'CPF', subFields: [field('keep')] });
+    const { field: next, removedChildPaths } = mergeFieldFromJson(current, { name: 'outro', fieldtype: '918NR', alias: 'Client ID', mask: 'CUSTOM', defaultValue: 'mudou' }, true);
+    expect(next.name).toBe('clientId');
+    expect(next.fieldtype).toBe('918TX');
+    expect(next.alias).toBe('Client ID');
+    expect(next.defaultValue).toBe('abc');
+    expect(next.mask).toBeUndefined();
+    expect(next.customMask).toBeUndefined();
+    expect(next.dependsFrom).toBeNull();
+    expect(next.subFields?.map((child) => child.name)).toEqual(['keep']);
+    expect(removedChildPaths).toEqual([]);
+  });
+
+  it('lista filho removido no JSON e mantém filhos quando a chave some', () => {
+    const current = field('msal', '918OBJ', { subFields: [field('enabled', '918CKB'), field('clientId')] });
+    const removed = mergeFieldFromJson(current, { subFields: [field('enabled', '918CKB')] }, true);
+    expect(removed.removedChildPaths).toEqual(['clientId']);
+    const kept = mergeFieldFromJson(current, { alias: 'Microsoft' }, true);
+    expect(kept.field.subFields?.map((child) => child.name)).toEqual(['enabled', 'clientId']);
+    expect(kept.removedChildPaths).toEqual([]);
+  });
 });
 
-describe('syncActions — regra derivada representativa do fixture CAD_PROGRAMAS', () => {
-  it('leva todos os campos canônicos às ações não-delete e restringe DELETE ao subconjunto prévio', () => {
-    const canonical = [
-      field('code'),
-      field('name'),
-      field('segmentations', '918ARR_OBJ', { subFields: [field('categoryName'), field('code')] }),
-    ];
-    const actions = [
-      { type: 'INSERT', formFields: [field('code', '918TX', { insertmode: '919SL', editmode: '919LE' })] },
-      { type: 'UPDATE', formFields: [field('name')] },
-      { type: 'DELETE', formFields: [field('code'), field('segmentations', '918ARR_OBJ', { subFields: [field('code')] })] },
-    ];
+describe('validateSaveGuardrails', () => {
+  it('rejeita fields vazio quando o original tinha campos', () => {
+    const original = base([field('title')]);
+    const candidate = base([]);
+    expect(validateSaveGuardrails(candidate, original).some((x) => x.path === 'sqlInstruction.fields')).toBe(true);
+  });
+  it('rejeita remoção implícita sem confirmação', () => {
+    const original = base([field('keep'), field('drop')]);
+    const candidate = base([field('keep')]);
+    expect(validateSaveGuardrails(candidate, original).some((x) => x.message.includes('drop'))).toBe(true);
+  });
+  it('aceita remoção confirmada', () => {
+    const original = base([field('keep'), field('drop')]);
+    const candidate = base([field('keep')]);
+    expect(validateSaveGuardrails(candidate, original, new Set(['drop']))).toHaveLength(0);
+  });
+  it('detecta renomeação sem exclusão explícita', () => {
+    const original = base([field('title')]);
+    const candidate = base([field('title2')]);
+    expect(validateSaveGuardrails(candidate, original).some((x) => x.message.includes('renomeação'))).toBe(true);
+  });
+  it('permite apagar e criar outro nome com exclusão confirmada', () => {
+    const original = base([field('title')]);
+    const candidate = base([field('title2')]);
+    expect(validateSaveGuardrails(candidate, original, new Set(['title']))).toHaveLength(0);
+  });
+});
 
-    const result = syncActions(canonical, actions)!;
-    expect(result[0].formFields?.map((entry) => entry.name)).toEqual(['code', 'name', 'segmentations']);
-    expect(result[0].formFields?.[0].insertmode).toBe('919SL');
-    expect(result[1].formFields?.map((entry) => entry.name)).toEqual(['code', 'name', 'segmentations']);
-    expect(result[2].formFields?.map((entry) => entry.name)).toEqual(['code', 'segmentations']);
-    expect(result[2].formFields?.[1].subFields?.map((entry) => entry.name)).toEqual(['code']);
+describe('buildProgramForSave', () => {
+  it('preserva labels e metadados de aba ao alterar só um idioma', () => {
+    const original: ProgramDocument = {
+      code: 'P',
+      labels: [{ language: '916PT-BR', label: 'Original' }, { language: '916EN-US', label: 'English' }],
+      sqlInstruction: {
+        fields: [field('title', '918TX', { defaultValue: 'x' })],
+        tabs: [{ code: 'general', labels: [{ language: '916PT-BR', label: 'Geral' }], extra: true } as { code: string; labels?: Array<{ label?: string; language?: string }>; extra?: boolean }],
+      },
+      actions: [],
+    };
+    const candidate = {
+      ...original,
+      labels: [{ language: '916PT-BR', label: 'Novo' }],
+      sqlInstruction: { ...original.sqlInstruction, fields: [field('title', '918TX', { alias: 'Título' })], tabs: [{ code: 'general', labels: [{ language: '916PT-BR', label: 'Geral PT' }] }] },
+    };
+    const saved = buildProgramForSave(original, candidate, 'Schema Editor');
+    expect(saved.labels?.find((x) => x.language === '916EN-US')?.label).toBe('English');
+    expect(saved.labels?.find((x) => x.language === '916PT-BR')?.label).toBe('Novo');
+    expect((saved.sqlInstruction?.fields?.[0] as SchemaField).defaultValue).toBe('x');
+    expect((saved.sqlInstruction?.tabs?.[0] as { extra?: boolean }).extra).toBe(true);
+  });
+
+  it('mescla program.tabs por código preservando metadados', () => {
+    const original: ProgramDocument = {
+      code: 'P',
+      tabs: [{ code: 'general', labels: [{ language: '916PT-BR', label: 'Geral' }], nestAdmin: true } as TabDeclaration],
+      sqlInstruction: { fields: [field('title')], tabs: [] },
+      actions: [],
+    };
+    const candidate: ProgramDocument = {
+      ...original,
+      tabs: [{ code: 'general', labels: [{ language: '916PT-BR', label: 'Geral novo' }] }],
+    };
+    const saved = buildProgramForSave(original, candidate, 'Schema Editor');
+    expect((saved.tabs?.[0] as { nestAdmin?: boolean; labels?: Array<{ label?: string }> }).nestAdmin).toBe(true);
+    expect(saved.tabs?.[0].labels?.[0].label).toBe('Geral novo');
+  });
+
+  it('não cria tabs vazias quando o documento não declara abas', () => {
+    const original: ProgramDocument = { code: 'P', sqlInstruction: { fields: [field('title')] }, actions: [] };
+    const saved = buildProgramForSave(original, { ...original }, 'Schema Editor');
+    expect(saved.tabs).toBeUndefined();
+    expect(saved.sqlInstruction?.tabs).toBeUndefined();
+  });
+});
+
+describe('mergeLabelsByLanguage e mergeTabsByCode', () => {
+  it('mescla labels por idioma sem apagar os demais', () => {
+    const merged = mergeLabelsByLanguage([{ language: '916PT-BR', label: 'A' }, { language: '916EN-US', label: 'B' }], [{ language: '916PT-BR', label: 'A2' }]);
+    expect(merged).toEqual([{ language: '916PT-BR', label: 'A2' }, { language: '916EN-US', label: 'B' }]);
+  });
+  it('mescla abas por code preservando chaves desconhecidas', () => {
+    const merged = mergeTabsByCode([{ code: 'general', extra: 1, labels: [{ language: '916PT-BR', label: 'Geral' }] } as { code: string; extra?: number; labels?: Array<{ label?: string; language?: string }> }], [{ code: 'general', labels: [{ language: '916PT-BR', label: 'Geral novo' }] }]);
+    expect(merged[0].extra).toBe(1);
+    expect(merged[0].labels?.[0].label).toBe('Geral novo');
+  });
+});
+
+describe('diffFieldTreePaths', () => {
+  it('lista removidos e adicionados', () => {
+    const original = [field('group', '918OBJ', { subFields: [field('child')] }), field('gone')];
+    const candidate = [field('group', '918OBJ', { subFields: [field('child')] }), field('fresh')];
+    const diff = diffFieldTreePaths(original, candidate);
+    expect(diff.removed).toEqual(['gone']);
+    expect(diff.added).toEqual(['fresh']);
+  });
+});
+
+describe('syncActions permanece disponível para leitura explícita', () => {
+  it('não é o caminho do save: DELETE não recebe campo novo da listagem', () => {
+    const canonical = [field('code'), field('name')];
+    const actions = [{ type: 'DELETE', formFields: [field('code')] }];
+    const original = base(canonical);
+    original.actions = actions;
+    const candidate = structuredClone(original);
+    candidate.sqlInstruction!.fields = [...canonical, field('extra')];
+    const saved = buildProgramForSave(original, candidate, 'Schema Editor');
+    expect(saved.actions?.[0].formFields?.map((item) => item.name)).toEqual(['code']);
   });
 });
