@@ -21,6 +21,23 @@ describe('validateProgram', () => {
     expect(validateProgram(base([field('active', '918CKB')]))).toHaveLength(0);
     expect(validateProgram(base([field('active', '918CKB', { list: [{ id: 'x', description: 'Ativo' }] })])).some((x) => x.path.endsWith('.list'))).toBe(true);
   });
+  it('retorna issue controlado para checkbox.list presente mas não-array', () => {
+    for (const list of [null, 'invalid', { id: 'S', description: 'checked' }, 42]) {
+      const issues = validateProgram(base([field('active', '918CKB', { list })]));
+      expect(issues.some((x) => x.path === 'active.list')).toBe(true);
+    }
+  });
+  it('retorna issue controlado para itens malformados e preserva os pares checkbox legados', () => {
+    for (const list of [[null, {}], [{ description: 'checked' }, { id: false, description: 'unchecked' }]]) {
+      expect(validateProgram(base([field('active', '918CKB', { list })])).some((x) => x.path.startsWith('active.list'))).toBe(true);
+    }
+    for (const list of [
+      [{ id: true, description: 'checked' }, { id: false, description: 'unchecked' }],
+      [{ id: 'S', description: 'checked' }, { id: 'N', description: 'unchecked' }],
+    ]) {
+      expect(validateProgram(base([field('active', '918CKB', { list })]))).toHaveLength(0);
+    }
+  });
   it('permite enabled apenas como filho direto de grupo', () => {
     expect(validateProgram(base([field('enabledRoot', '918CKB')])).some((x) => x.path === 'enabledRoot.name')).toBe(true);
     expect(validateProgram(base([field('settings', '918OBJ', { subFields: [field('enabledSettings', '918CKB')] })])).some((x) => x.path === 'settings.enabledSettings.name')).toBe(false);
@@ -29,6 +46,27 @@ describe('validateProgram', () => {
     const document = base([field('title', '918TX', { tabs: ['unknown'] })]);
     document.sqlInstruction!.tabs = [{ code: 'general' }];
     expect(validateProgram(document).some((x) => x.path === 'title.tabs')).toBe(true);
+  });
+  it('deriva abas recursivamente quando a lista declarada está ausente ou vazia', () => {
+    const fields = [field('settings', '918OBJ', { tabs: ['general'], subFields: [field('detail', '918TX', { tabs: ['details'] }), field('plain')] })];
+    for (const declaredTabs of [undefined, []]) {
+      const document = base(fields);
+      if (declaredTabs !== undefined) document.sqlInstruction!.tabs = declaredTabs;
+      expect(validateProgram(document)).toHaveLength(0);
+      expect(fields[0].tabs).toEqual(['general']);
+      expect(fields[0].subFields?.[1].tabs).toBeUndefined();
+    }
+  });
+  it('usa abas declaradas não vazias como fonte de verdade', () => {
+    const document = base([field('title', '918TX', { tabs: ['general'] })]);
+    document.sqlInstruction!.tabs = [{ code: 'general' }];
+    expect(validateProgram(document)).toHaveLength(0);
+    document.sqlInstruction!.tabs = [{ code: 'other' }];
+    expect(validateProgram(document).some((x) => x.path === 'title.tabs')).toBe(true);
+  });
+  it('deriva referências de abas em subcampos quando não há lista declarada', () => {
+    const document = base([field('settings', '918OBJ', { subFields: [field('detail', '918TX', { tabs: ['nestedTab'] })] })]);
+    expect(validateProgram(document)).toHaveLength(0);
   });
 });
 describe('syncActions', () => {
@@ -49,5 +87,69 @@ describe('mergeFieldsByName', () => {
     const result = mergeFieldsByName(original, edited);
     expect(result[0].vendorFlag).toEqual({ keep: true });
     expect(result[0].alias).toBe('Nome novo');
+  });
+
+  it('faz round-trip de chaves escalares e aninhadas desconhecidas em campos existentes pareados por name', () => {
+    const original = [field('settings', '918OBJ', {
+      legacyCode: 'keep-me', vendorMeta: { source: 'legacy', flags: ['a', 'b'] },
+      subFields: [field('detail', '918TX', { oldScalar: 17, oldNested: { active: true } })],
+    })];
+    const edited = [field('settings', '918OBJ', {
+      alias: 'Configurações', vendorMeta: { source: 'candidate' },
+      subFields: [field('detail', '918TX', { alias: 'Detalhe', oldScalar: 99, oldNested: { active: false } })],
+    })];
+
+    const result = mergeFieldsByName(original, edited);
+    expect(result[0].legacyCode).toBe('keep-me');
+    expect(result[0].vendorMeta).toEqual({ source: 'legacy', flags: ['a', 'b'] });
+    expect(result[0].subFields?.[0].oldScalar).toBe(17);
+    expect(result[0].subFields?.[0].oldNested).toEqual({ active: true });
+    expect(result[0].alias).toBe('Configurações');
+  });
+
+  it('distingue campo omitido de subFields omitido, explicitamente undefined ou vazio', () => {
+    const original = [field('keep', '918TX'), field('group', '918OBJ', { subFields: [field('child')] })];
+    const omitField = mergeFieldsByName(original, [field('group', '918OBJ')]);
+    expect(omitField.map((entry) => entry.name)).toEqual(['group']);
+    expect(omitField[0].subFields?.map((entry) => entry.name)).toEqual(['child']);
+
+    const omitSubFields = mergeFieldsByName(original, [{ name: 'group', fieldtype: '918OBJ' } as SchemaField]);
+    expect(omitSubFields[0].subFields?.map((entry) => entry.name)).toEqual(['child']);
+    const undefinedSubFields = mergeFieldsByName(original, [field('group', '918OBJ', { subFields: undefined })]);
+    expect(undefinedSubFields[0].subFields).toBeUndefined();
+    const emptySubFields = mergeFieldsByName(original, [field('group', '918OBJ', { subFields: [] })]);
+    expect(emptySubFields[0].subFields).toEqual([]);
+  });
+
+  it('ignora propriedades não permitidas do candidato, mas aplica propriedades da allowlist', () => {
+    const original = [field('title', '918TX', { vendorFlag: 'original', protectedValue: 42 })];
+    const edited = [field('title', '918TX', { alias: 'Título editado', vendorFlag: 'candidate', protectedValue: 0, arbitrary: true })];
+    const result = mergeFieldsByName(original, edited)[0];
+    expect(result.alias).toBe('Título editado');
+    expect(result.vendorFlag).toBe('original');
+    expect(result.protectedValue).toBe(42);
+    expect(result.arbitrary).toBeUndefined();
+  });
+});
+
+describe('syncActions — regra derivada representativa do fixture CAD_PROGRAMAS', () => {
+  it('leva todos os campos canônicos às ações não-delete e restringe DELETE ao subconjunto prévio', () => {
+    const canonical = [
+      field('code'),
+      field('name'),
+      field('segmentations', '918ARR_OBJ', { subFields: [field('categoryName'), field('code')] }),
+    ];
+    const actions = [
+      { type: 'INSERT', formFields: [field('code', '918TX', { insertmode: '919SL', editmode: '919LE' })] },
+      { type: 'UPDATE', formFields: [field('name')] },
+      { type: 'DELETE', formFields: [field('code'), field('segmentations', '918ARR_OBJ', { subFields: [field('code')] })] },
+    ];
+
+    const result = syncActions(canonical, actions)!;
+    expect(result[0].formFields?.map((entry) => entry.name)).toEqual(['code', 'name', 'segmentations']);
+    expect(result[0].formFields?.[0].insertmode).toBe('919SL');
+    expect(result[1].formFields?.map((entry) => entry.name)).toEqual(['code', 'name', 'segmentations']);
+    expect(result[2].formFields?.map((entry) => entry.name)).toEqual(['code', 'segmentations']);
+    expect(result[2].formFields?.[1].subFields?.map((entry) => entry.name)).toEqual(['code']);
   });
 });

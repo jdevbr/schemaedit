@@ -102,8 +102,11 @@ export function validateProgram(document: ProgramDocument, original?: ProgramDoc
     if (tabCodes.has(code)) issues.push({ path: `sqlInstruction.tabs.${index}.code`, message: `Código de aba duplicado: ${code}.` });
     tabCodes.add(code);
   });
-  if (declaredTabs.length) for (const tab of declaredTabs) if (tab.code) tabs.add(tab.code);
-  else {
+  if (declaredTabs.length > 0) {
+    for (const tab of declaredTabs) {
+      if (tab.code) tabs.add(tab.code);
+    }
+  } else {
     const collectTabs = (fields: SchemaField[]) => fields.forEach((field) => {
       for (const tab of field.tabs ?? []) tabs.add(tab);
       if (Array.isArray(field.subFields)) collectTabs(field.subFields);
@@ -137,6 +140,10 @@ export function validateProgram(document: ProgramDocument, original?: ProgramDoc
         if (!Array.isArray(field.list) || field.list.length === 0) issues.push({ path: `${path}.list`, message: 'Adicione ao menos uma opção.' });
         const ids = new Set<string>();
         for (const [i, option] of (field.list ?? []).entries()) {
+          if (!isRecord(option)) {
+            issues.push({ path: `${path}.list.${i}`, message: 'A opção precisa ser um item válido.' });
+            continue;
+          }
           const id = String(option.id);
           if (!id || ids.has(id)) issues.push({ path: `${path}.list.${i}.id`, message: 'O valor da opção é obrigatório e deve ser único.' });
           if (!/^[a-zA-Z0-9_-]+$/.test(id)) issues.push({ path: `${path}.list.${i}.id`, message: 'Use somente letras, números, hífen e sublinhado no valor da opção.' });
@@ -145,9 +152,19 @@ export function validateProgram(document: ProgramDocument, original?: ProgramDoc
         }
       }
       if ((field.fieldtype === '918CKB' || field.fieldtype === '918BL') && field.list !== undefined) {
-        const booleanPair = field.list.length === 2 && field.list.some((x) => x.id === true && x.description === 'checked') && field.list.some((x) => x.id === false && x.description === 'unchecked');
-        const stringPair = field.list.length === 2 && field.list.some((x) => x.id === 'S' && x.description === 'checked') && field.list.some((x) => x.id === 'N' && x.description === 'unchecked');
-        if (!booleanPair && !stringPair) issues.push({ path: `${path}.list`, message: 'A lista do checkbox deve ser o formato especial existente ou o par S/N do catálogo.' });
+        if (!Array.isArray(field.list)) {
+          issues.push({ path: `${path}.list`, message: 'A lista do checkbox deve ser uma coleção de itens válida.' });
+        } else {
+          for (const [i, option] of field.list.entries()) {
+            if (!isRecord(option) || !('id' in option) || typeof option.description !== 'string') {
+              issues.push({ path: `${path}.list.${i}`, message: 'O item da lista do checkbox é inválido.' });
+            }
+          }
+          const validItems = field.list.every((x) => isRecord(x) && 'id' in x && typeof x.description === 'string');
+          const booleanPair = validItems && field.list.length === 2 && field.list.some((x) => x.id === true && x.description === 'checked') && field.list.some((x) => x.id === false && x.description === 'unchecked');
+          const stringPair = validItems && field.list.length === 2 && field.list.some((x) => x.id === 'S' && x.description === 'checked') && field.list.some((x) => x.id === 'N' && x.description === 'unchecked');
+          if (!booleanPair && !stringPair && validItems) issues.push({ path: `${path}.list`, message: 'A lista do checkbox deve ser o formato especial existente ou o par S/N do catálogo.' });
+        }
       }
       if (['918OBJ', '918ARR_OBJ'].includes(field.fieldtype) && (!Array.isArray(field.subFields) || field.subFields.length === 0)) issues.push({ path: `${path}.subFields`, message: 'Adicione pelo menos um campo filho antes de publicar.' });
       if (!['918OBJ', '918ARR_OBJ'].includes(field.fieldtype) && field.subFields !== undefined) issues.push({ path: `${path}.subFields`, message: 'Somente Grupo ou Lista repetível pode conter campos filhos.' });
