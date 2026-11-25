@@ -9,7 +9,7 @@ export type FieldPathIndex = {
   paths: string[];
 };
 
-export type VisibilityReason = '919NE' | 'ancestor' | 'dependsFrom' | 'enabledSibling';
+export type VisibilityReason = '919NE' | 'ancestor' | 'dependsFrom' | 'enabledSibling' | 'hiddenIfOrigins';
 
 export type FieldVisibility = {
   path: string;
@@ -26,7 +26,33 @@ export type VisibilityAnalysis = {
 export type AnalyzeVisibilityOptions = {
   formMode: FormMode;
   simulatedValues?: SimulatedValues;
+  /** Simula hiddenIfOrigins do Admin (código de origem do programa). */
+  programOriginCode?: string;
 };
+
+function asOriginString(value: unknown): string {
+  if (value == null) return '';
+  return String(value).trim();
+}
+
+export function isHiddenByProgramOrigin(field: SchemaField, programOriginCode?: string): boolean {
+  const code = programOriginCode?.trim();
+  const origins = asOriginString(field.hiddenIfOrigins);
+  if (!code || !origins) return false;
+  return origins
+    .split(',')
+    .map((x: string) => x.trim())
+    .filter(Boolean)
+    .includes(code);
+}
+
+/** disableIfOrigins no Admin compara a string inteira com programOriginCode. */
+export function isDisabledByProgramOrigin(field: SchemaField, programOriginCode?: string): boolean {
+  const code = programOriginCode?.trim();
+  const disable = asOriginString(field.disableIfOrigins);
+  if (!code || !disable) return false;
+  return disable === code;
+}
 
 function isCheckboxChecked(value: unknown): boolean {
   if (value === true || value === 1) return true;
@@ -172,6 +198,9 @@ function analyzeNode(
   if (ancestorHidden) {
     visible = false;
     reasons.push('ancestor');
+  } else if (isHiddenByProgramOrigin(field, options.programOriginCode)) {
+    visible = false;
+    reasons.push('hiddenIfOrigins');
   } else if (modeHidden(field, options.formMode)) {
     visible = false;
     reasons.push('919NE');
@@ -235,7 +264,20 @@ export function filterVisibleFields(fields: SchemaField[], analysis: VisibilityA
   return keep(fields);
 }
 
-export type DependControlRef = { path: string; alias?: string; fieldtype: string };
+export type DependControlRef = {
+  path: string;
+  name: string;
+  alias?: string;
+  fieldtype: string;
+  groupPath: string;
+  groupLabel: string;
+};
+
+function groupLabelFor(index: FieldPathIndex, groupPath: string): string {
+  if (!groupPath) return 'Formulário';
+  const parent = index.byPath.get(groupPath);
+  return String(parent?.alias || parent?.name || groupPath);
+}
 
 /** Lista controles que alimentam dependsFrom ou interruptor enabled* (para toggles na UI). */
 export function collectDependencyControls(fields: SchemaField[]): DependControlRef[] {
@@ -259,14 +301,26 @@ export function collectDependencyControls(fields: SchemaField[]): DependControlR
     }
   };
   walk(fields);
-  return [...wanted].map((path) => {
-    const field = index.byPath.get(path) ?? [...index.byPath.entries()].find(([p]) => p.toLowerCase() === path.toLowerCase())?.[1];
-    return { path, alias: field?.alias ?? field?.name ?? path, fieldtype: field?.fieldtype ?? '918CKB' };
-  });
+  return [...wanted]
+    .map((path) => {
+      const field = index.byPath.get(path) ?? [...index.byPath.entries()].find(([p]) => p.toLowerCase() === path.toLowerCase())?.[1];
+      const groupPath = path.includes('.') ? path.slice(0, path.lastIndexOf('.')) : '';
+      const name = field?.name ?? path.split('.').pop() ?? path;
+      return {
+        path,
+        name,
+        alias: field?.alias ?? field?.name ?? path,
+        fieldtype: field?.fieldtype ?? '918CKB',
+        groupPath,
+        groupLabel: groupLabelFor(index, groupPath),
+      };
+    })
+    .sort((a, b) => a.groupPath.localeCompare(b.groupPath) || a.path.localeCompare(b.path));
 }
 
 export function visibilityReasonLabel(entry: FieldVisibility, index: FieldPathIndex): string {
   if (entry.visible) return 'Visível na prévia';
+  if (entry.reasons.includes('hiddenIfOrigins')) return 'Oculto por hiddenIfOrigins (origem simulada)';
   if (entry.reasons.includes('919NE')) return 'Oculto pelo modo (919NE)';
   if (entry.reasons.includes('ancestor')) return 'Oculto porque o grupo pai está oculto';
   if (entry.reasons.includes('enabledSibling')) return 'Oculto pelo interruptor do grupo';

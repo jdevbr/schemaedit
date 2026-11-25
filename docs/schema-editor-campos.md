@@ -242,6 +242,20 @@ Interruptor local: se o `FormGroup` atual tem um único campo `enabled*`, os out
 
 Campo de outra aba, como `segmentations`, não é irmão desse grupo. Ele precisa do `dependsFrom` com o caminho completo.
 
+### `dependsFrom` dentro de listas (`918ARR_OBJ`)
+
+Cada item de uma lista repetível é um `FormGroup` próprio. O Admin procura `dependsFrom.field` primeiro no grupo local e depois no formulário raiz.
+
+| Situação | `dependsFrom.field` | Exemplo |
+|---|---|---|
+| Irmão no mesmo objeto/lista | só o `name` | `{ "field": "type", "value": "loyalty" }` em `loyaltyMultiplierCount` ao lado de `type` em `benefits` |
+| Outro card / grupo na raiz | caminho com ponto | `allowTargeting.enabledAllowTargeting` |
+| Interruptor local `enabled*` | nome do irmão ou alias `enabled` | `enabledSettings` ou `enabled` se houver um único `enabled*` no grupo |
+
+Evite caminho completo para irmão dentro de `918ARR_OBJ` (ex.: `segmentations.subcategories.benefits.type`): o `getControlByPath` no form local costuma não resolver e a dependência é **ignorada** — o campo permanece visível.
+
+Em `value`, vírgula separa **ids aceitos** (lookup), não dois valores literais concatenados (`loyalty`, não `"true,loyalty"` como um id único).
+
 ## Abas, largura e grade
 
 **Abas.** No CRUD, campo sem `tabs` fica na faixa de cima. Campo com `tabs` só aparece na aba cujo `code` está na lista. Em programas, `fieldsFor` exige `tabs` contendo o código da aba; campo sem aba não aparece em aba nenhuma, mas continua no form.

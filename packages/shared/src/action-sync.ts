@@ -1,4 +1,5 @@
 import type { ProgramDocument, SchemaField, ValidationIssue } from './index.js';
+import { validateDependsFromFieldScope } from './depends-from-scope.js';
 import { buildFieldPathIndex, resolveDependTarget } from './visibility.js';
 
 export type FieldTreeSyncProfile = 'form' | 'sql';
@@ -114,7 +115,16 @@ export function validateDependsFromAcrossCopies(canonical: SchemaField[], action
     }
   }
   for (const copy of copies) {
+    const copyIndex = buildFieldPathIndex(copy.fields);
     for (const dep of collectDependsFrom(copy.fields)) {
+      const scopeIssue = validateDependsFromFieldScope(dep.path, dep.target, copyIndex);
+      if (scopeIssue) {
+        issues.push({
+          path: `${copy.label}.${scopeIssue.path}`,
+          message: scopeIssue.message,
+        });
+        continue;
+      }
       if (!resolveDependsTarget(dep.target, copy.fields, dep.path) && !resolveDependsTarget(dep.target, canonical, dep.path)) {
         const key = dep.target.trim().toLowerCase();
         const candidates = canonicalIndex.paths.filter((p) => p.toLowerCase() === key || p.toLowerCase().endsWith(`.${key}`));

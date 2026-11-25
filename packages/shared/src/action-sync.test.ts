@@ -61,8 +61,39 @@ describe('validateDependsFromAcrossCopies', () => {
     const issue = validateDependsFromAcrossCopies(ambiguous, []).find((item) => item.path.endsWith('clientId.dependsFrom.field'));
     expect(issue?.message).toContain('groupA.enabled');
     expect(issue?.message).toContain('groupB.enabled');
-    const exact = [f('group', { fieldtype: '918OBJ', subFields: [f('name'), f('detail', { dependsFrom: { field: 'group.name', value: 'x' } })] })];
+    const exact = [f('group', { fieldtype: '918OBJ', subFields: [f('name'), f('detail', { dependsFrom: { field: 'name', value: 'x' } })] })];
     expect(validateDependsFromAcrossCopies(exact, [])).toHaveLength(0);
+    const longSibling = [f('group', { fieldtype: '918OBJ', subFields: [f('name'), f('detail', { dependsFrom: { field: 'group.name', value: 'x' } })] })];
+    expect(validateDependsFromAcrossCopies(longSibling, []).some((x) => x.message.includes('name'))).toBe(true);
+  });
+
+  it('reprova caminho longo para irmão em 918ARR_OBJ nas cópias', () => {
+    const tree = [
+      f('segmentations', {
+        fieldtype: '918ARR_OBJ',
+        subFields: [
+          f('subcategories', {
+            fieldtype: '918ARR_OBJ',
+            subFields: [
+              f('benefits', {
+                fieldtype: '918ARR_OBJ',
+                subFields: [
+                  f('type', { fieldtype: '918LKB', list: [{ id: 'loyalty', description: 'L' }] }),
+                  f('loyaltyMultiplierCount', {
+                    dependsFrom: { field: 'segmentations.subcategories.benefits.type', value: 'loyalty' },
+                  }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      }),
+    ];
+    expect(
+      validateDependsFromAcrossCopies(tree, [{ type: 'INSERT', formFields: tree }]).some((x) =>
+        x.message.includes('type'),
+      ),
+    ).toBe(true);
   });
 });
 

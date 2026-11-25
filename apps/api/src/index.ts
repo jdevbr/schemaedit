@@ -4,7 +4,7 @@ import { MongoClient, type Db, type Document } from 'mongodb';
 import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { buildProgramForSave, isRecord, validateDependsFromAcrossCopies, validateProgram, validateSaveGuardrails, type ProgramDocument, type SchemaField } from '@schema/shared';
+import { buildProgramForSave, isRecord, parseFieldRenames, validateDependsFromAcrossCopies, validateProgram, validateSaveGuardrails, type ProgramDocument, type SchemaField } from '@schema/shared';
 
 const app = express();
 const port = Number(process.env.PORT ?? 4000);
@@ -123,11 +123,12 @@ app.put('/api/programs/:code', async (req, res) => {
     if (!isRecord(req.body) || req.body.code !== req.params.code) {
       res.status(400).json({ errors: [{ path: 'code', message: 'O código da URL e do documento precisam ser iguais.' }] }); return;
     }
-    const { schemaEditorMeta, ...bodyRest } = req.body as ProgramDocument & { schemaEditorMeta?: { confirmedRemovals?: string[] } };
+    const { schemaEditorMeta, ...bodyRest } = req.body as ProgramDocument & { schemaEditorMeta?: { confirmedRemovals?: string[]; renames?: unknown } };
     const candidate = bodyRest as ProgramDocument;
     const originalDoc = original as unknown as ProgramDocument;
     const confirmedRemovals = new Set(Array.isArray(schemaEditorMeta?.confirmedRemovals) ? schemaEditorMeta!.confirmedRemovals.map(String) : []);
-    const issues = [...validateSaveGuardrails(candidate, originalDoc, confirmedRemovals), ...validateProgram(candidate, originalDoc)];
+    const renames = parseFieldRenames(schemaEditorMeta?.renames);
+    const issues = [...validateSaveGuardrails(candidate, originalDoc, confirmedRemovals, renames), ...validateProgram(candidate, originalDoc)];
     if (issues.length) { res.status(400).json({ errors: issues }); return; }
     const expectedChangeDate = candidate.auditory?.changeDate;
     if (expectedChangeDate !== undefined && original.auditory?.changeDate !== undefined) {
@@ -138,7 +139,7 @@ app.put('/api/programs/:code', async (req, res) => {
         return;
       }
     }
-    const merged = buildProgramForSave(originalDoc, candidate, config.operator) as Document;
+    const merged = buildProgramForSave(originalDoc, candidate, config.operator, renames) as Document;
     const mergedProgram = merged as unknown as ProgramDocument;
     const canonical = (mergedProgram.sqlInstruction?.fields ?? []) as SchemaField[];
     const copyIssues = validateDependsFromAcrossCopies(canonical, mergedProgram.actions);

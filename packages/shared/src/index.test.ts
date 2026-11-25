@@ -6,7 +6,9 @@ import {
   mergeFieldsByName,
   mergeLabelsByLanguage,
   mergeTabsByCode,
+  dedupeValidationIssues,
   validateProgram,
+  validateProgramContexts,
   validateSaveGuardrails,
   copyChangedKeys,
   changedFieldKeys,
@@ -17,10 +19,31 @@ import {
 } from './index';
 const base = (fields: SchemaField[]): ProgramDocument => ({ code: 'P', sqlInstruction: { tableName: 'programs', tableJoins: [], fields } });
 const field = (name: string, fieldtype = '918TX', extras: Record<string, unknown> = {}): SchemaField => ({ name, alias: name, fieldtype, required: false, insertmode: '919LE', editmode: '919LE', ...extras });
+describe('validateProgram — relaxedRootMeta', () => {
+  it('não exige alias/modos na raiz em contexto de ação', () => {
+    const mini = base([
+      { name: 'code', fieldtype: '918TX', required: false } as SchemaField,
+    ]);
+    expect(validateProgram(mini).some((x) => x.path === 'code.alias')).toBe(true);
+    expect(validateProgram(mini, undefined, { relaxedRootMeta: true }).some((x) => x.path === 'code.alias')).toBe(false);
+  });
+});
+
+describe('validateProgramContexts', () => {
+  it('remove issues duplicadas', () => {
+    const dup = [
+      { path: 'a.b', message: 'msg' },
+      { path: 'a.b', message: 'msg' },
+    ];
+    expect(dedupeValidationIssues(dup)).toHaveLength(1);
+  });
+});
+
 describe('validateProgram', () => {
   it('recusa tipo inventado', () => expect(validateProgram(base([field('title', 'masked')])).some((x) => x.path.endsWith('fieldtype'))).toBe(true));
   it('recusa nome duplicado entre irmãos', () => expect(validateProgram(base([field('title'), field('title')])).some((x) => x.message.includes('duplicado'))).toBe(true));
   it('recusa select sem opções', () => expect(validateProgram(base([field('status', '918LKB')])).some((x) => x.path.endsWith('.list'))).toBe(true));
+  it('aceita select com lookupQuery e list vazia', () => expect(validateProgram(base([field('program', '918LKB', { list: [], lookupQuery: 'SELECT _id, name FROM programs' })])).some((x) => x.path.endsWith('.list'))).toBe(false));
   it('recusa segundo interruptor enabled no mesmo grupo', () => {
     const group = field('settings', '918OBJ', { subFields: [field('enabledOne', '918CKB'), field('enabledTwo', '918CKB')] });
     expect(validateProgram(base([group])).some((x) => x.message.includes('segundo') || x.message.includes('interruptor'))).toBe(true);
@@ -114,6 +137,28 @@ describe('validateProgram', () => {
     ]);
     expect(validateProgram(document)).toHaveLength(0);
   });
+  it('dependsFrom em 918ARR_OBJ exige nome de irmão, não caminho completo', () => {
+    const benefits = (depField: string) =>
+      field('benefits', '918ARR_OBJ', {
+        subFields: [
+          field('type', '918LKB', { list: [{ id: 'loyalty', description: 'L' }] }),
+          field('loyaltyMultiplierCount', '918NR', { dependsFrom: { field: depField, value: 'loyalty' } }),
+        ],
+      });
+    const tree = (depField: string) =>
+      base([
+        field('segmentations', '918ARR_OBJ', {
+          subFields: [field('subcategories', '918ARR_OBJ', { subFields: [benefits(depField)] })],
+        }),
+      ]);
+    expect(
+      validateProgram(tree('segmentations.subcategories.benefits.type')).some(
+        (x) => x.path.endsWith('dependsFrom.field') && x.message.includes('type'),
+      ),
+    ).toBe(true);
+    expect(validateProgram(tree('type'))).toHaveLength(0);
+  });
+
   it('dependsFrom enabled aponta para o irmão do grupo mesmo com outros enabled na árvore', () => {
     const document = base([
       field('allowChallenges', '918OBJ', { subFields: [field('enabled', '918CKB')] }),
@@ -340,6 +385,56 @@ describe('validateSaveGuardrails', () => {
     const original = base([field('title')]);
     const candidate = base([field('title2')]);
     expect(validateSaveGuardrails(candidate, original, new Set(['title']))).toHaveLength(0);
+  });
+  it('renomeação com livro preserva chaves fora da allowlist', () => {
+    const original = base([field('title', '918TX', { defaultValue: 'x', vendorFlag: 1 })]);
+    const candidate = base([field('title2', '918TX', { alias: 'Título' })]);
+    const renames = [{ contextId: 'list', from: 'title', to: 'title2' }];
+    expect(validateSaveGuardrails(candidate, original, new Set(), renames)).toHaveLength(0);
+    const saved = buildProgramForSave(original, candidate, 'op', renames);
+    const savedField = saved.sqlInstruction!.fields![0] as SchemaField & { defaultValue?: string; vendorFlag?: number };
+    expect(savedField.name).toBe('title2');
+    expect(savedField.defaultValue).toBe('x');
+    expect(savedField.vendorFlag).toBe(1);
+    expect(savedField.alias).toBe('Título');
+  });
+  it('renomeação no formulário preserva chave desconhecida', () => {
+    const original: ProgramDocument = {
+      code: 'P',
+      sqlInstruction: { fields: [field('title')] },
+      actions: [{ type: 'INSERT', formFields: [field('program', '918TX', { vendorFlag: 7, alias: 'Programa' })] }],
+    };
+    const candidate: ProgramDocument = {
+      ...original,
+      actions: [{ type: 'INSERT', formFields: [field('programa', '918TX', { alias: 'Programa novo' })] }],
+    };
+    const renames = [{ contextId: 'action:0:form', from: 'program', to: 'programa' }];
+    expect(validateSaveGuardrails(candidate, original, new Set(), renames)).toHaveLength(0);
+    const saved = buildProgramForSave(original, candidate, 'op', renames);
+    const form = saved.actions![0].formFields![0] as SchemaField & { vendorFlag?: number };
+    expect(form.name).toBe('programa');
+    expect(form.vendorFlag).toBe(7);
+    expect(form.alias).toBe('Programa novo');
+  });
+  it('permite trocar o tipo no mesmo nome', () => {
+    const original = base([field('title', '918TX', { length: 10 })]);
+    const next = field('title', '918TA');
+    const issues = validateProgram(base([next]), original);
+    expect(issues.some((x) => x.message.includes('não pode ser alterado'))).toBe(false);
+    expect(issues.some((x) => x.path.endsWith('.length'))).toBe(false);
+  });
+  it('recusa texto no lugar de um grupo com filhos no formulário', () => {
+    const child = field('child');
+    const original: ProgramDocument = {
+      code: 'P',
+      sqlInstruction: { fields: [field('title')] },
+      actions: [{ type: 'INSERT', formFields: [field('group', '918OBJ', { subFields: [child] })] }],
+    };
+    const candidate: ProgramDocument = {
+      ...original,
+      actions: [{ type: 'INSERT', formFields: [field('group', '918TX', { subFields: [child] })] }],
+    };
+    expect(validateSaveGuardrails(candidate, original).some((x) => x.message.includes('campos filhos'))).toBe(true);
   });
 });
 

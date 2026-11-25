@@ -1,0 +1,271 @@
+import { persistDependsFromField } from './depends-from-scope.js';
+import type { EditorContext } from './editor-context.js';
+import { listEditorContexts, readContextFields, writeContextFields } from './editor-context.js';
+import { readAtPath, replaceFieldAtPath } from './field-tree.js';
+import type { ProgramDocument, SchemaField, ValidationIssue } from './index.js';
+import { buildFieldPathIndex } from './visibility.js';
+
+const ISSUE_PROPERTY_SUFFIXES = [
+  'dependsFrom.field',
+  'numberOfDecimals',
+  'insertmode',
+  'editmode',
+  'fieldtype',
+  'subFields',
+  'alias',
+  'name',
+  'list',
+  'length',
+  'mask',
+  'tabs',
+] as const;
+
+export type RemediationFixKind = 'set_property' | 'normalize_dependsFrom' | 'navigate_only';
+
+export type RemediationItem = {
+  issue: ValidationIssue;
+  contextId: string;
+  contextLabel: string;
+  mongoHint: string;
+  fieldPath: string;
+  property: string;
+  currentValue?: unknown;
+  suggested?: unknown;
+  suggestedSource?: 'list' | 'default';
+  canAutoFix: boolean;
+  fixKind: RemediationFixKind;
+  /** Impede salvar no Mongo (issue.level !== 'warning'). */
+  blocksSave: boolean;
+};
+
+/** Registro de correção aplicada na sessão do editor (não persiste no Mongo). */
+export type AppliedRemediationRecord = {
+  key: string;
+  appliedAt: number;
+  contextId: string;
+  fieldPath: string;
+  property: string;
+  message: string;
+  previousValue?: unknown;
+  suggested?: unknown;
+  suggestedSource?: 'list' | 'default';
+};
+
+export function remediationItemKey(item: Pick<RemediationItem, 'contextId' | 'fieldPath' | 'property' | 'issue'>): string {
+  return `${item.contextId}\0${item.fieldPath}\0${item.property}\0${item.issue.message}`;
+}
+
+export function appliedRecordFromItem(item: RemediationItem): AppliedRemediationRecord {
+  return {
+    key: remediationItemKey(item),
+    appliedAt: Date.now(),
+    contextId: item.contextId,
+    fieldPath: item.fieldPath,
+    property: item.property,
+    message: item.issue.message,
+    previousValue: item.currentValue,
+    suggested: item.suggested,
+    suggestedSource: item.suggestedSource,
+  };
+}
+
+export function issueRelatesToFieldPath(
+  issuePath: string,
+  contextId: string,
+  contexts: EditorContext[],
+  fieldPath: string,
+): boolean {
+  const { contextId: cid, relativePath } = parseIssueContext(issuePath, contexts);
+  if (cid !== contextId) return false;
+  const { fieldPath: issueFieldPath } = splitIssueFieldPath(relativePath);
+  const fp = issueFieldPath || relativePath;
+  return fp === fieldPath || fp.startsWith(`${fieldPath}.`);
+}
+
+export function splitIssueFieldPath(rawPath: string): { fieldPath: string; property: string } {
+  for (const suffix of ISSUE_PROPERTY_SUFFIXES) {
+    const tail = `.${suffix}`;
+    if (rawPath.endsWith(tail)) {
+      return { fieldPath: rawPath.slice(0, -tail.length), property: suffix };
+    }
+  }
+  return { fieldPath: rawPath, property: '' };
+}
+
+export function parseIssueContext(
+  issuePath: string,
+  contexts: EditorContext[],
+): { contextId: string; contextLabel: string; relativePath: string } {
+  const sorted = [...contexts].sort((a, b) => b.label.length - a.label.length);
+  for (const ctx of sorted) {
+    const prefix = `${ctx.label}: `;
+    if (issuePath.startsWith(prefix)) {
+      return {
+        contextId: ctx.id,
+        contextLabel: ctx.label,
+        relativePath: issuePath.slice(prefix.length),
+      };
+    }
+  }
+  const list = contexts.find((c) => c.id === 'list');
+  return {
+    contextId: 'list',
+    contextLabel: list?.label ?? 'Listagem',
+    relativePath: issuePath,
+  };
+}
+
+function readProperty(field: SchemaField | null, property: string): unknown {
+  if (!field) return undefined;
+  if (property === 'dependsFrom.field') return field.dependsFrom?.field;
+  if (property in field) return field[property as keyof SchemaField];
+  return undefined;
+}
+
+function defaultEnabledAlias(field: SchemaField): string | undefined {
+  if (field.fieldtype === '918CKB' || field.fieldtype === '918BL') {
+    if (field.name.toLowerCase().startsWith('enabled')) return 'Ativar?';
+  }
+  return undefined;
+}
+
+function suggestFromList(
+  doc: ProgramDocument,
+  fieldPath: string,
+  property: string,
+  targetField: SchemaField | null,
+): { value?: unknown; source?: 'list' | 'default' } {
+  const canonical = readAtPath(readContextFields(doc, 'list'), fieldPath);
+  if (canonical) {
+    const fromList = readProperty(canonical, property);
+    if (property === 'list' && Array.isArray(fromList) && fromList.length > 0) {
+      return { value: structuredClone(fromList), source: 'list' };
+    }
+    if (fromList !== undefined && fromList !== null && fromList !== '') {
+      return { value: fromList, source: 'list' };
+    }
+  }
+  if (property === 'alias' && targetField) {
+    const def = defaultEnabledAlias(targetField);
+    if (def) return { value: def, source: 'default' };
+  }
+  if (property === 'dependsFrom.field' && targetField?.dependsFrom?.field) {
+    const ctxFields = readContextFields(doc, 'list');
+    const index = buildFieldPathIndex(ctxFields);
+    const normalized = persistDependsFromField(fieldPath, String(targetField.dependsFrom.field), index);
+    if (normalized !== targetField.dependsFrom.field) {
+      return { value: normalized, source: 'default' };
+    }
+  }
+  return {};
+}
+
+export function buildRemediationPlan(
+  doc: ProgramDocument,
+  issues: ValidationIssue[],
+): RemediationItem[] {
+  const contexts = listEditorContexts(doc);
+  return issues.map((issue) => {
+    const blocksSave = (issue.level ?? 'error') === 'error';
+    const { contextId, contextLabel, relativePath } = parseIssueContext(issue.path, contexts);
+    const { fieldPath, property } = splitIssueFieldPath(relativePath);
+    const ctx = contexts.find((c) => c.id === contextId);
+    const fields = readContextFields(doc, contextId);
+    const field = fieldPath ? readAtPath(fields, fieldPath) : null;
+    const currentValue = readProperty(field, property);
+    const { value: suggested, source: suggestedSource } = suggestFromList(doc, fieldPath, property, field);
+
+    let fixKind: RemediationFixKind = 'navigate_only';
+    let canAutoFix = false;
+
+    if (property === 'dependsFrom.field' && field?.dependsFrom?.field) {
+      const index = buildFieldPathIndex(fields);
+      const preferred = persistDependsFromField(fieldPath, String(field.dependsFrom.field), index);
+      if (preferred !== field.dependsFrom.field) {
+        return {
+          issue,
+          contextId,
+          contextLabel,
+          mongoHint: ctx?.path ?? 'sqlInstruction.fields',
+          fieldPath,
+          property,
+          currentValue: field.dependsFrom.field,
+          suggested: preferred,
+          suggestedSource: 'default',
+          canAutoFix: true,
+          fixKind: 'normalize_dependsFrom',
+          blocksSave,
+        };
+      }
+    }
+
+    if (
+      suggested !== undefined &&
+      property &&
+      (['alias', 'insertmode', 'editmode'].includes(property) ||
+        (property === 'list' && Array.isArray(suggested) && suggested.length > 0))
+    ) {
+      fixKind = 'set_property';
+      canAutoFix = true;
+    }
+
+    return {
+      issue,
+      contextId,
+      contextLabel,
+      mongoHint: ctx?.path ?? 'sqlInstruction.fields',
+      fieldPath,
+      property,
+      currentValue,
+      suggested,
+      suggestedSource,
+      canAutoFix,
+      fixKind,
+      blocksSave,
+    };
+  });
+}
+
+export function applyRemediationItem(doc: ProgramDocument, item: RemediationItem): ProgramDocument {
+  if (!item.canAutoFix || item.fieldPath === '') return doc;
+  return setFieldPropertyAtContext(doc, item.contextId, item.fieldPath, item.property, item.suggested);
+}
+
+export function setFieldPropertyAtContext(
+  doc: ProgramDocument,
+  contextId: string,
+  fieldPath: string,
+  property: string,
+  value: unknown,
+): ProgramDocument {
+  const fields = readContextFields(doc, contextId);
+  const field = readAtPath(fields, fieldPath);
+  if (!field) return doc;
+  const next: SchemaField = { ...field };
+  if (property === 'dependsFrom.field') {
+    next.dependsFrom = { ...(next.dependsFrom ?? {}), field: String(value) };
+  } else if (property === 'alias') {
+    next.alias = String(value);
+  } else if (property === 'insertmode' || property === 'editmode') {
+    next[property] = String(value);
+  } else if (property === 'list' && Array.isArray(value)) {
+    next.list = structuredClone(value) as SchemaField['list'];
+  } else {
+    return doc;
+  }
+  return writeContextFields(doc, contextId, replaceFieldAtPath(fields, fieldPath, next));
+}
+
+export function bulkApplyRemediation(
+  doc: ProgramDocument,
+  items: RemediationItem[],
+  options: { contextId?: string; onlyAutoFix?: boolean } = {},
+): ProgramDocument {
+  let next = doc;
+  for (const item of items) {
+    if (options.contextId && item.contextId !== options.contextId) continue;
+    if (options.onlyAutoFix !== false && !item.canAutoFix) continue;
+    next = applyRemediationItem(next, item);
+  }
+  return next;
+}

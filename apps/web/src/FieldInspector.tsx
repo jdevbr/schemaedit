@@ -1,15 +1,37 @@
-import { useEffect, useState } from 'react';
-import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Stack, TextField, Typography } from '@mui/material';
+import { useEffect, useMemo, useState } from 'react';
+import { json } from '@codemirror/lang-json';
+import CodeMirror from '@uiw/react-codemirror';
+import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Stack, Typography } from '@mui/material';
 import AddRounded from '@mui/icons-material/AddRounded';
 import DeleteOutlineRounded from '@mui/icons-material/DeleteOutlineRounded';
 import SettingsEthernetRounded from '@mui/icons-material/SettingsEthernetRounded';
-import { FIELD_MODES, FIELD_TYPES, mergeFieldFromJson, type SchemaField, type ValidationIssue } from '@schema/shared';
+import {
+  FIELD_MODES,
+  FIELD_TYPES,
+  issueRelatesToFieldPath,
+  mergeFieldFromJson,
+  type AppliedRemediationRecord,
+  type EditorContext,
+  type FieldShapeDrift,
+  type RemediationItem,
+  type SchemaField,
+  type ValidationIssue,
+} from '@schema/shared';
+import { FieldRemediationPanel } from './FieldRemediationPanel';
 import { FieldTree } from './FieldTree';
 
 type Props = {
   field: SchemaField;
   path: string;
+  contextId?: string;
+  contexts?: EditorContext[];
+  shapeDrift?: FieldShapeDrift[];
   issues: ValidationIssue[];
+  remediationItems?: RemediationItem[];
+  appliedRecords?: AppliedRemediationRecord[];
+  appliedRemediationKeys?: Set<string>;
+  focusRemediationKey?: string | null;
+  onApplyRemediation?: (item: RemediationItem) => void;
   lockIdentity: boolean;
   onEdit: () => void;
   onDelete: () => void;
@@ -22,8 +44,31 @@ type Props = {
 };
 
 const container = (field: SchemaField) => ['918OBJ', '918ARR_OBJ'].includes(field.fieldtype);
+const jsonExtensions = [json()];
 
-export function FieldInspector({ field, path, issues, lockIdentity, onEdit, onDelete, onAddChild, onSelect, onEditChild, onDeleteChild, onApply, onApplyCopies }: Props) {
+export function FieldInspector({
+  field,
+  path,
+  contextId,
+  contexts = [],
+  shapeDrift = [],
+  issues,
+  remediationItems = [],
+  appliedRecords = [],
+  appliedRemediationKeys,
+  focusRemediationKey,
+  onApplyRemediation,
+  lockIdentity,
+  onEdit,
+  onDelete,
+  onAddChild,
+  onSelect,
+  onEditChild,
+  onDeleteChild,
+  onApply,
+  onApplyCopies,
+}: Props) {
+  const editorExtensions = useMemo(() => jsonExtensions, []);
   const [text, setText] = useState(() => JSON.stringify(field, null, 2));
   const [dirty, setDirty] = useState(false);
   const [jsonError, setJsonError] = useState('');
@@ -40,9 +85,15 @@ export function FieldInspector({ field, path, issues, lockIdentity, onEdit, onDe
     if (!dirty) setText(JSON.stringify(field, null, 2));
   }, [field, dirty]);
   const localIssues = issues.filter((issue) => {
-    const tail = issue.path.startsWith('sqlInstruction.fields.') ? issue.path.slice('sqlInstruction.fields.'.length) : issue.path;
+    if (contextId && contexts.length) {
+      return issueRelatesToFieldPath(issue.path, contextId, contexts, path);
+    }
+    const tail = issue.path.startsWith('sqlInstruction.fields.')
+      ? issue.path.slice('sqlInstruction.fields.'.length)
+      : issue.path;
     return tail === path || tail.startsWith(`${path}.`);
   });
+  const appliedKeys = appliedRemediationKeys ?? new Set<string>();
   const enabled = container(field) ? (field.subFields ?? []).filter((child) => child.name.toLowerCase().startsWith('enabled')) : [];
   const apply = () => {
     let parsed: unknown;
@@ -73,13 +124,42 @@ export function FieldInspector({ field, path, issues, lockIdentity, onEdit, onDe
       {FIELD_TYPES[field.fieldtype]?.label ?? 'Tipo desconhecido'} · <span className="mono">{field.fieldtype}</span>
       {path.includes('.') && <><br />Este é um filho. O Admin usa o modo do grupo pai.</>}
     </Alert>
+    {shapeDrift.length > 0 && (
+      <Alert severity="warning">
+        <Typography variant="subtitle2" gutterBottom>
+          Formato diferente da listagem (mesmo caminho)
+        </Typography>
+        {shapeDrift.map((row) => (
+          <Typography key={row.contextId} variant="body2">
+            {row.contextLabel}: listagem <span className="mono">{row.listFieldtype}</span> · cópia{' '}
+            <span className="mono">{row.copyFieldtype}</span>
+          </Typography>
+        ))}
+        <Typography variant="caption" display="block" mt={1}>
+          Use substituição completa em Aplicar nas cópias ou Alinhar com listagem no contexto.
+        </Typography>
+      </Alert>
+    )}
     <Box className="property-summary">
       <Typography variant="caption" color="text.secondary">RÓTULO · alias</Typography><Typography>{field.alias || '—'}</Typography>
       <Typography variant="caption" color="text.secondary">OBRIGATÓRIO · required</Typography><Typography>{field.required ? 'Sim' : 'Não'}</Typography>
       <Typography variant="caption" color="text.secondary">ABAS · tabs</Typography><Typography>{field.tabs?.join(', ') || 'Nenhuma'}</Typography>
       <Typography variant="caption" color="text.secondary">MODOS · insertmode / editmode</Typography>
       <Typography>{path.includes('.') ? 'Igual ao grupo pai' : `${FIELD_MODES[field.insertmode as keyof typeof FIELD_MODES] ?? field.insertmode ?? '—'} / ${FIELD_MODES[field.editmode as keyof typeof FIELD_MODES] ?? field.editmode ?? '—'}`}</Typography>
-      {field.dependsFrom?.field && <><Typography variant="caption" color="text.secondary">DEPENDE DE</Typography><Typography className="mono">{field.dependsFrom.field}{field.dependsFrom.value ? ` = ${field.dependsFrom.value}` : ''}</Typography></>}
+      {field.dependsFrom?.field && (
+        <>
+          <Typography variant="caption" color="text.secondary">DEPENDE DE</Typography>
+          <Typography className="mono">
+            {field.dependsFrom.field}
+            {field.dependsFrom.value ? ` = ${field.dependsFrom.value}` : ''}
+          </Typography>
+          <Typography variant="caption" color="text.secondary" display="block">
+            Dentro de listas (918ARR_OBJ), grave o name do irmão (ex.: type), não o caminho da árvore.
+          </Typography>
+        </>
+      )}
+      {(field as SchemaField & { lookupQuery?: string }).lookupQuery && <><Typography variant="caption" color="text.secondary">LOOKUP</Typography><Typography className="mono" sx={{ fontSize: '0.75rem' }}>{(field as SchemaField & { lookupQuery?: string }).lookupQuery}</Typography></>}
+      {(field as SchemaField & { afterLookup?: { filters?: string[] } }).afterLookup?.filters?.length ? <><Typography variant="caption" color="text.secondary">AFTER LOOKUP</Typography><Typography className="mono">{(field as SchemaField & { afterLookup?: { filters?: string[] } }).afterLookup!.filters!.join(', ')}</Typography></> : null}
       {field.mask ? <><Typography variant="caption" color="text.secondary">MÁSCARA</Typography><Typography className="mono">{String(field.mask)}</Typography></> : null}
       {field.length != null && <><Typography variant="caption" color="text.secondary">TAMANHO</Typography><Typography>{String(field.length)}</Typography></>}
       {field.numberOfDecimals != null && <><Typography variant="caption" color="text.secondary">CASAS DECIMAIS</Typography><Typography>{String(field.numberOfDecimals)}</Typography></>}
@@ -87,7 +167,24 @@ export function FieldInspector({ field, path, issues, lockIdentity, onEdit, onDe
     </Box>
     {!path.includes('.') && <Typography variant="caption" color="text.secondary">Só visualizar aparece na tela. A ação genérica do back só grava Pode editar.</Typography>}
     {enabled.length === 1 && <Alert severity="info">Este grupo usa o interruptor {enabled[0].name}. Desmarcado, o Admin esconde os irmãos.</Alert>}
-    {localIssues.length > 0 && <Alert severity="warning">{localIssues.slice(0, 4).map((issue) => <Typography key={issue.path} variant="body2"><span className="mono">{issue.path}</span> — {issue.message}</Typography>)}</Alert>}
+  {onApplyRemediation && (
+    <FieldRemediationPanel
+      items={remediationItems}
+      appliedRecords={appliedRecords}
+      appliedKeys={appliedKeys}
+      focusKey={focusRemediationKey}
+      onApply={onApplyRemediation}
+    />
+  )}
+    {localIssues.length > 0 && remediationItems.length === 0 && (
+      <Alert severity="warning">
+        {localIssues.slice(0, 4).map((issue) => (
+          <Typography key={issue.path} variant="body2">
+            <span className="mono">{issue.path}</span> — {issue.message}
+          </Typography>
+        ))}
+      </Alert>
+    )}
     {container(field) && <Box>
       <Stack direction="row" justifyContent="space-between" alignItems="center" mb={1}>
         <Typography variant="subtitle2">Campos filhos · {field.subFields?.length ?? 0}</Typography>
@@ -99,7 +196,7 @@ export function FieldInspector({ field, path, issues, lockIdentity, onEdit, onDe
     <Box>
       <Typography variant="subtitle2">Trecho JSON do campo</Typography>
       <Typography variant="caption" color="text.secondary" display="block" mb={1}>Este objeto é o campo desta lista. Aplicar grava só aqui. Nome e tipo de um campo já gravado permanecem. Chaves fora do catálogo do editor, como defaultValue, continuam as do Mongo.</Typography>
-      <TextField fullWidth multiline minRows={8} maxRows={18} value={text} onChange={(event) => { setText(event.target.value); setDirty(true); setJsonError(''); }} inputProps={{ className: 'mono', spellCheck: false }} />
+      <Box className="schema-json"><CodeMirror value={text} height="322px" theme="light" extensions={editorExtensions} basicSetup={{ lineNumbers: true, foldGutter: true, highlightActiveLine: true, bracketMatching: true }} onChange={(value) => { setText(value); setDirty(true); setJsonError(''); }} /></Box>
       {jsonError && <Alert severity="error" sx={{ mt: 1 }}>{jsonError}</Alert>}
       {lockIdentity && dirty && <Typography variant="caption" color="text.secondary" display="block" mt={.5}>Se o texto mudar name ou fieldtype, o valor já gravado é mantido.</Typography>}
       <Stack direction="row" gap={1} mt={1}><Button variant="outlined" onClick={apply} disabled={!dirty}>Aplicar nesta lista</Button>{onApplyCopies && <Button variant="contained" onClick={onApplyCopies}>Aplicar nas cópias deste campo</Button>}</Stack>

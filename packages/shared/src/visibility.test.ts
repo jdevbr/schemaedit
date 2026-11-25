@@ -68,6 +68,14 @@ describe('analyzeVisibility', () => {
     expect(edit.byPath.hidden.visible).toBe(true);
   });
 
+  it('oculta por hiddenIfOrigins quando origem simulada bate', () => {
+    const fields = [f('originOnly', { hiddenIfOrigins: 'WEB,APP', editmode: '919LE' })];
+    const hidden = analyzeVisibility(fields, { formMode: 'edit', programOriginCode: 'APP' });
+    expect(hidden.byPath.originOnly.visible).toBe(false);
+    const ok = analyzeVisibility(fields, { formMode: 'edit', programOriginCode: 'CRM' });
+    expect(ok.byPath.originOnly.visible).toBe(true);
+  });
+
   it('segmentations visível só com interruptor marcado', () => {
     const fields = [
       f('allowTargeting', {

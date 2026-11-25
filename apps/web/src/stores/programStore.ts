@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { documentFieldSignature, type ProgramDocument } from '@schema/shared';
+import { documentFieldSignature, type FieldRename, type ProgramDocument } from '@schema/shared';
 
 type Store = {
   loaded: ProgramDocument | null;
@@ -10,6 +10,7 @@ type Store = {
   selectedPath: string | null;
   dirty: boolean;
   confirmedRemovals: Set<string>;
+  renames: FieldRename[];
   staleDraftDiscarded: string | null;
   setProgram: (program: ProgramDocument) => void;
   updateDraft: (draft: ProgramDocument) => void;
@@ -18,6 +19,7 @@ type Store = {
   discardDraftForCode: (code: string) => void;
   saved: (program: ProgramDocument) => void;
   confirmRemoval: (path: string, descendantPaths?: string[]) => void;
+  confirmRenames: (entries: FieldRename[]) => void;
   clearStaleNotice: () => void;
 };
 
@@ -33,6 +35,7 @@ export const useProgramStore = create<Store>((set, get) => ({
   selectedPath: null,
   dirty: false,
   confirmedRemovals: new Set(),
+  renames: [],
   staleDraftDiscarded: null,
   setProgram: (program) => set((state) => {
     const loaded = clone(program);
@@ -76,6 +79,7 @@ export const useProgramStore = create<Store>((set, get) => ({
       selectedPath: null,
       dirty: JSON.stringify(draft) !== JSON.stringify(loaded),
       confirmedRemovals: new Set<string>(),
+      renames: [],
       staleDraftDiscarded,
     };
   }),
@@ -98,6 +102,7 @@ export const useProgramStore = create<Store>((set, get) => ({
         dirty: false,
         selectedPath: null,
         confirmedRemovals: new Set<string>(),
+        renames: [],
       };
     });
   },
@@ -108,7 +113,7 @@ export const useProgramStore = create<Store>((set, get) => ({
     delete bases[code];
     const clearingActive = state.loaded?.code === code || state.draft?.code === code;
     return clearingActive
-      ? { drafts, bases, baseChangeDate: undefined, loaded: null, draft: null, dirty: false, selectedPath: null, confirmedRemovals: new Set<string>() }
+      ? { drafts, bases, baseChangeDate: undefined, loaded: null, draft: null, dirty: false, selectedPath: null, confirmedRemovals: new Set<string>(), renames: [] }
       : { drafts, bases };
   }),
   saved: (program) => set((state) => {
@@ -122,6 +127,7 @@ export const useProgramStore = create<Store>((set, get) => ({
       baseChangeDate: base,
       dirty: false,
       confirmedRemovals: new Set<string>(),
+      renames: [],
     };
   }),
   confirmRemoval: (path, descendantPaths = []) => set((state) => {
@@ -129,6 +135,24 @@ export const useProgramStore = create<Store>((set, get) => ({
     next.add(path);
     for (const child of descendantPaths) next.add(child);
     return { confirmedRemovals: next };
+  }),
+  confirmRenames: (entries) => set((state) => {
+    let renames = state.renames;
+    for (const entry of entries) {
+      if (!entry.from || !entry.to || entry.from === entry.to) continue;
+      const shift = (value: string) => value === entry.from || value.startsWith(`${entry.from}.`) ? entry.to + value.slice(entry.from.length) : value;
+      let absorbed = false;
+      renames = renames.flatMap((item) => {
+        if (item.contextId !== entry.contextId) return [item];
+        if (item.to === entry.from || item.from === entry.from) absorbed = true;
+        const from = shift(item.from);
+        const to = shift(item.to);
+        if (from === to) return [];
+        return [{ ...item, from, to }];
+      });
+      if (!absorbed) renames = [...renames, entry];
+    }
+    return { renames };
   }),
   clearStaleNotice: () => set({ staleDraftDiscarded: null }),
 }));

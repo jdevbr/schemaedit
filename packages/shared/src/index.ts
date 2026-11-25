@@ -19,9 +19,20 @@ export type ProgramDocument = Record<string, any> & {
   sqlInstruction?: Record<string, any> & { fields?: SchemaField[]; tabs?: Array<{ code: string; labels?: Array<{ label?: string; language?: string }> }>; tableName?: string; tableJoins?: unknown[] };
   actions?: Array<Record<string, any> & { type?: string; formFields?: SchemaField[] }>;
 };
-export type ValidationIssue = { path: string; message: string };
+export type { ValidationIssueLevel } from './validation-levels.js';
+import type { ValidationIssueLevel } from './validation-levels.js';
+export type ValidationIssue = { path: string; message: string; level?: ValidationIssueLevel };
 
+export type ValidateProgramOptions = {
+  /** Formulários de ação/aba: não exige alias/modos na raiz (legado). */
+  relaxedRootMeta?: boolean;
+};
+
+import { validateDependsFromAcrossCopies } from './action-sync.js';
+import { issueLevelForCopyContext } from './validation-levels.js';
 import { actionKind, listEditorContexts, readContextFields } from './editor-context.js';
+import { readAtPath } from './field-tree.js';
+import { validateDependsFromFieldScope } from './depends-from-scope.js';
 import { buildFieldPathIndex, resolveDependTarget } from './visibility.js';
 
 export const FIELD_TYPES: Record<string, { label: string; control: string; valueShape: string; extra: string[] }> = {
@@ -46,7 +57,7 @@ export const EDITABLE_FIELD_KEYS = new Set([
   'name', 'alias', 'fieldtype', 'required', 'order', 'subFields', 'tabs', 'list',
   'insertmode', 'editmode', 'dependsFrom', 'length', 'numberOfDecimals', 'mask',
   'grid', 'search', 'fieldSearch', 'primary', 'hidden', 'noFilter', 'onlyFilter',
-  'hiddenIfOrigins', 'disableIfOrigins', 'filterBetween', 'lookupQuery',
+  'hiddenIfOrigins', 'disableIfOrigins', 'filterBetween', 'lookupQuery', 'afterLookup',
 ]);
 
 export type TabDeclaration = { code: string; labels?: Array<{ label?: string; language?: string }>; [key: string]: unknown };
@@ -103,14 +114,14 @@ function actionSequenceIssues(original: ProgramDocument, candidate: ProgramDocum
   return issues;
 }
 
-function mergeActionLists(original: ProgramDocument['actions'] = [], candidate: ProgramDocument['actions'] = []): ProgramDocument['actions'] {
+function mergeActionLists(original: ProgramDocument['actions'] = [], candidate: ProgramDocument['actions'] = [], renames: FieldRename[] = []): ProgramDocument['actions'] {
   return (original ?? []).map((action, index) => {
     const prior = action as Record<string, unknown>;
     const next = (candidate?.[index] ?? {}) as Record<string, unknown>;
     const shell: Record<string, unknown> = { ...prior };
     const priorFields = Array.isArray(prior.formFields) ? prior.formFields as SchemaField[] : undefined;
     const nextFields = Array.isArray(next.formFields) ? next.formFields as SchemaField[] : priorFields;
-    if (priorFields || nextFields) shell.formFields = mergeFieldsByName(priorFields ?? [], nextFields ?? []);
+    if (priorFields || nextFields) shell.formFields = mergeFieldsByName(priorFields ?? [], nextFields ?? [], renames, `action:${index}:form`);
     if (Array.isArray(prior.actions)) {
       shell.actions = (prior.actions as Record<string, unknown>[]).map((step, stepIndex) => {
         const sql = step.sqlInstruction as { fields?: SchemaField[] } | undefined;
@@ -118,7 +129,7 @@ function mergeActionLists(original: ProgramDocument['actions'] = [], candidate: 
         const candidateStep = (Array.isArray(next.actions) ? next.actions[stepIndex] : undefined) as Record<string, unknown> | undefined;
         const candidateSql = candidateStep?.sqlInstruction as { fields?: SchemaField[] } | undefined;
         const candidateList = Array.isArray(candidateSql?.fields) ? candidateSql.fields : sql.fields;
-        return { ...step, sqlInstruction: { ...sql, fields: mergeFieldsByName(sql.fields, candidateList) } };
+        return { ...step, sqlInstruction: { ...sql, fields: mergeFieldsByName(sql.fields, candidateList ?? [], renames, `action:${index}:write:${stepIndex}`) } };
       });
     }
     return shell as ProgramDocument['actions'] extends Array<infer T> ? T : never;
@@ -176,7 +187,35 @@ export function mergeTabsByCode(original: TabDeclaration[] = [], candidate?: Tab
   return merged;
 }
 
-export function detectSiblingRenames(original: SchemaField[] = [], candidate: SchemaField[] = [], parentPath = '', allowedRemovals: Set<string> = new Set()): ValidationIssue[] {
+export type FieldRename = { contextId: string; from: string; to: string };
+
+export function parseFieldRenames(value: unknown): FieldRename[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (!item || typeof item !== 'object') return [];
+    const row = item as { contextId?: unknown; from?: unknown; to?: unknown };
+    if (typeof row.contextId !== 'string' || typeof row.from !== 'string' || typeof row.to !== 'string') return [];
+    if (!row.from || !row.to || row.from === row.to) return [];
+    return [{ contextId: row.contextId, from: row.from, to: row.to }];
+  });
+}
+
+function rewritePath(path: string, renames: FieldRename[], contextId: string): string {
+  const ordered = renames.filter((rename) => rename.contextId === contextId).sort((a, b) => a.from.length - b.from.length);
+  let current = path;
+  for (const rename of ordered) {
+    if (current === rename.from || current.startsWith(`${rename.from}.`)) current = rename.to + current.slice(rename.from.length);
+  }
+  return current;
+}
+
+function renameCovers(path: string, fields: SchemaField[], renames: FieldRename[], contextId: string): boolean {
+  const dest = rewritePath(path, renames, contextId);
+  if (dest === path) return false;
+  return collectFieldPaths(fields).includes(dest);
+}
+
+export function detectSiblingRenames(original: SchemaField[] = [], candidate: SchemaField[] = [], parentPath = '', allowedRemovals: Set<string> = new Set(), renames: FieldRename[] = [], contextId = 'list'): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   const walk = (orig: SchemaField[], cand: SchemaField[], parent: string) => {
     const originalByName = new Map(orig.map((f) => [f.name, f]));
@@ -184,7 +223,9 @@ export function detectSiblingRenames(original: SchemaField[] = [], candidate: Sc
     const added = cand.filter((f) => !originalByName.has(f.name)).map((f) => f.name);
     if (removed.length === 1 && added.length === 1) {
       const removedPath = parent ? `${parent}.${removed[0]}` : removed[0];
-      if (!allowedRemovals.has(removedPath)) {
+      const addedPath = parent ? `${parent}.${added[0]}` : added[0];
+      const booked = renames.some((rename) => rename.contextId === contextId && rename.from === removedPath && rewritePath(removedPath, renames, contextId) === addedPath);
+      if (!booked && !allowedRemovals.has(removedPath)) {
         issues.push({
           path: parent ? `${parent}.${added[0]}.name` : `${added[0]}.name`,
           message: `Parece renomeação de “${removed[0]}” para “${added[0]}”. Exclua o campo antigo e crie um novo em vez de renomear.`,
@@ -203,7 +244,7 @@ export function detectSiblingRenames(original: SchemaField[] = [], candidate: Sc
   return issues;
 }
 
-export function validateSaveGuardrails(candidate: ProgramDocument, original: ProgramDocument, allowedRemovals?: Set<string>): ValidationIssue[] {
+export function validateSaveGuardrails(candidate: ProgramDocument, original: ProgramDocument, allowedRemovals?: Set<string>, renames: FieldRename[] = []): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   const originalFields = (original.sqlInstruction?.fields ?? []) as SchemaField[];
   const candidateFields = candidate.sqlInstruction?.fields;
@@ -226,14 +267,13 @@ export function validateSaveGuardrails(candidate: ProgramDocument, original: Pro
   const { removed } = diffFieldTreePaths(originalFields, Array.isArray(candidateFields) ? candidateFields : []);
   const allowed = allowedRemovals ?? new Set<string>();
   for (const path of removed) {
-    if (!allowed.has(path)) {
-      issues.push({
-        path: `sqlInstruction.fields.${path}`,
-        message: `O campo “${path}” sumiu do rascunho sem exclusão confirmada na árvore. Descarte alterações ou exclua o campo pelo editor.`,
-      });
-    }
+    if (allowed.has(path) || renameCovers(path, Array.isArray(candidateFields) ? candidateFields : [], renames, 'list')) continue;
+    issues.push({
+      path: `sqlInstruction.fields.${path}`,
+      message: `O campo “${path}” sumiu do rascunho sem exclusão confirmada na árvore. Descarte alterações ou exclua o campo pelo editor.`,
+    });
   }
-  issues.push(...detectSiblingRenames(originalFields, Array.isArray(candidateFields) ? candidateFields : [], '', allowed));
+  issues.push(...detectSiblingRenames(originalFields, Array.isArray(candidateFields) ? candidateFields : [], '', allowed, renames, 'list'));
   const sequence = actionSequenceIssues(original, candidate);
   issues.push(...sequence);
   if (!sequence.length) {
@@ -242,23 +282,55 @@ export function validateSaveGuardrails(candidate: ProgramDocument, original: Pro
       const prior = readContextFields(original, context.id);
       const next = readContextFields(candidate, context.id);
       if (prior.length > 0 && next.length === 0) {
-        issues.push({ path: context.id, message: `Não é permitido apagar todos os campos de ${context.label} de uma só vez.` });
+        issues.push({ path: context.id, message: `Não é permitido apagar todos os campos de ${context.label} (${context.path}) de uma só vez.` });
       }
       const { removed } = diffFieldTreePaths(prior, next);
       for (const path of removed) {
-        if (!allowed.has(`${context.id}::${path}`)) {
-          issues.push({ path: `${context.id}.${path}`, message: `O campo “${path}” sumiu de ${context.label} sem exclusão confirmada.` });
-        }
+        if (allowed.has(`${context.id}::${path}`) || renameCovers(path, next, renames, context.id)) continue;
+        issues.push({ path: `${context.id}.${path}`, message: `O campo “${path}” sumiu de ${context.label} (${context.path}) sem exclusão confirmada.` });
       }
+      issues.push(...typeChangeShapeIssues(prior, next, renames, context.id));
+    }
+  }
+  for (const rename of renames) {
+    const context = listEditorContexts(original).find((item) => item.id === rename.contextId);
+    if (!context) continue;
+    const parentPath = rename.to.includes('.') ? rename.to.slice(0, rename.to.lastIndexOf('.')) : '';
+    const toName = rename.to.slice(parentPath.length ? parentPath.length + 1 : 0);
+    const fromName = rename.from.slice(rename.from.lastIndexOf('.') + 1);
+    const siblings = parentPath ? readAtPath(readContextFields(original, context.id), parentPath)?.subFields ?? [] : readContextFields(original, context.id);
+    if (toName !== fromName && siblings.some((field) => field.name === toName)) {
+      issues.push({ path: rename.to, message: `Já existe um campo “${toName}” nesse grupo.` });
     }
   }
   return issues;
 }
 
-export function buildProgramForSave(original: ProgramDocument, candidate: ProgramDocument, operator: string): ProgramDocument {
+function typeChangeShapeIssues(originalFields: SchemaField[], candidateFields: SchemaField[], renames: FieldRename[], contextId: string): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+  const walk = (orig: SchemaField[], cand: SchemaField[], originalParent: string, editedParent: string) => {
+    for (const field of cand) {
+      const editedPath = editedParent ? `${editedParent}.${field.name}` : field.name;
+      const old = orig.find((candidate) => rewritePath(originalParent ? `${originalParent}.${candidate.name}` : candidate.name, renames, contextId) === editedPath);
+      const path = editedPath;
+      if (old && old.fieldtype !== field.fieldtype) {
+        if (field.length != null && !['918TX', '918CALC', '918NR'].includes(field.fieldtype)) issues.push({ path: `${path}.length`, message: 'Tamanho máximo só é permitido em Texto, Texto calculado e Número.' });
+        if (field.numberOfDecimals != null && field.fieldtype !== '918NR') issues.push({ path: `${path}.numberOfDecimals`, message: 'Casas decimais só são permitidas em Número.' });
+        if ((field.fieldtype === '918LKB' || field.fieldtype === '918RB') && (!Array.isArray(field.list) || field.list.length === 0)) issues.push({ path: `${path}.list`, message: 'Adicione ao menos uma opção.' });
+        if (!['918OBJ', '918ARR_OBJ'].includes(field.fieldtype) && field.subFields !== undefined) issues.push({ path: `${path}.subFields`, message: 'Somente Grupo ou Lista repetível pode conter campos filhos.' });
+        if (['918OBJ', '918ARR_OBJ'].includes(field.fieldtype) && (!Array.isArray(field.subFields) || field.subFields.length === 0)) issues.push({ path: `${path}.subFields`, message: 'Adicione pelo menos um campo filho antes de publicar.' });
+      }
+      if (old && Array.isArray(field.subFields)) walk(Array.isArray(old.subFields) ? old.subFields : [], field.subFields, originalParent ? `${originalParent}.${old.name}` : old.name, editedPath);
+    }
+  };
+  walk(originalFields, candidateFields, '', '');
+  return issues;
+}
+
+export function buildProgramForSave(original: ProgramDocument, candidate: ProgramDocument, operator: string, renames: FieldRename[] = []): ProgramDocument {
   const originalFields = (original.sqlInstruction?.fields ?? []) as SchemaField[];
   const candidateFields = (candidate.sqlInstruction?.fields ?? []) as SchemaField[];
-  const canonical = mergeFieldsByName(originalFields, candidateFields);
+  const canonical = mergeFieldsByName(originalFields, candidateFields, renames, 'list');
   const originalProgramTabs = Array.isArray(original.tabs) ? original.tabs as TabDeclaration[] : [];
   const candidateProgramTabs = Array.isArray(candidate.tabs) ? candidate.tabs as TabDeclaration[] : undefined;
   const originalTabs = Array.isArray(original.sqlInstruction?.tabs) ? original.sqlInstruction.tabs as TabDeclaration[] : [];
@@ -279,7 +351,7 @@ export function buildProgramForSave(original: ProgramDocument, candidate: Progra
       ...(hasSqlTabs ? { tabs: mergeTabsByCode(originalTabs, candidateTabs) } : {}),
       fields: canonical,
     },
-    actions: actionSequenceIssues(original, candidate).length ? (original.actions ?? []) : mergeActionLists(original.actions ?? [], candidate.actions ?? []),
+    actions: actionSequenceIssues(original, candidate).length ? (original.actions ?? []) : mergeActionLists(original.actions ?? [], candidate.actions ?? [], renames),
   };
   if (Array.isArray(merged.tabs)) {
     merged.tabs = merged.tabs.map((tab) => {
@@ -287,12 +359,14 @@ export function buildProgramForSave(original: ProgramDocument, candidate: Progra
       const priorFields = prior?.sqlInstruction?.fields;
       const nextFields = tab.sqlInstruction?.fields;
       if (!Array.isArray(priorFields) && !Array.isArray(nextFields)) return tab;
+      const tabIndex = (original.tabs ?? []).findIndex((item: { code?: string }) => item?.code === tab.code);
+      const tabContext = tabIndex >= 0 ? `page-tab:${tabIndex}` : 'list';
       return {
         ...tab,
         sqlInstruction: {
           ...(prior?.sqlInstruction ?? {}),
           ...(tab.sqlInstruction ?? {}),
-          fields: mergeFieldsByName(Array.isArray(priorFields) ? priorFields as SchemaField[] : [], Array.isArray(nextFields) ? nextFields as SchemaField[] : (priorFields as SchemaField[])),
+          fields: mergeFieldsByName(Array.isArray(priorFields) ? priorFields as SchemaField[] : [], Array.isArray(nextFields) ? nextFields as SchemaField[] : (priorFields as SchemaField[]), renames, tabContext),
         },
       };
     });
@@ -303,10 +377,13 @@ export function buildProgramForSave(original: ProgramDocument, candidate: Progra
   return merged;
 }
 
-export function mergeFieldsByName(original: SchemaField[] = [], edited: SchemaField[] = []): SchemaField[] {
+export function mergeFieldsByName(original: SchemaField[] = [], edited: SchemaField[] = [], renames: FieldRename[] = [], contextId = 'list', originalParent = '', editedParent = ''): SchemaField[] {
   const previous = new Map(original.map((field) => [field.name, field]));
   return edited.map((field, index) => {
-    const old = previous.get(field.name);
+    const editedPath = editedParent ? `${editedParent}.${field.name}` : field.name;
+    const old = renames.length
+      ? original.find((candidate) => rewritePath(originalParent ? `${originalParent}.${candidate.name}` : candidate.name, renames, contextId) === editedPath)
+      : previous.get(field.name);
     const merged: SchemaField = { ...(old ?? {}) } as SchemaField;
     const clearOnNull = new Set(['dependsFrom', 'list', 'mask', 'length', 'numberOfDecimals']);
     for (const key of EDITABLE_FIELD_KEYS) {
@@ -318,7 +395,10 @@ export function mergeFieldsByName(original: SchemaField[] = [], edited: SchemaFi
     delete merged.customMask;
     const maskToken = merged.mask;
     if (maskToken === 'CUSTOM' || maskToken === 'custom') delete merged.mask;
-    if (Array.isArray(field.subFields)) merged.subFields = mergeFieldsByName(Array.isArray(old?.subFields) ? old.subFields as SchemaField[] : [], field.subFields);
+    if (Array.isArray(field.subFields)) {
+      const nextOriginalParent = old ? (originalParent ? `${originalParent}.${old.name}` : old.name) : editedPath;
+      merged.subFields = mergeFieldsByName(Array.isArray(old?.subFields) ? old.subFields as SchemaField[] : [], field.subFields, renames, contextId, nextOriginalParent, editedPath);
+    }
     return merged;
   });
 }
@@ -376,20 +456,17 @@ export function mergeFieldFromJson(current: SchemaField, incoming: unknown, lock
   return { field: sanitizeEditedField(next), removedChildPaths };
 }
 
-export function validateProgram(document: ProgramDocument, original?: ProgramDocument): ValidationIssue[] {
+export function validateProgram(
+  document: ProgramDocument,
+  original?: ProgramDocument,
+  options: ValidateProgramOptions = {},
+): ValidationIssue[] {
+  const relaxedRootMeta = !!options.relaxedRootMeta;
   const issues: ValidationIssue[] = [];
   const allowedTypes = new Set(Object.keys(FIELD_TYPES));
   const allowedModes = new Set(Object.keys(FIELD_MODES));
   const tabs = new Set<string>();
   const dependents: Array<{ path: string; field: string; sourcePath: string }> = [];
-  const originalSiblingsByParent = new Map<string, Map<string, SchemaField>>();
-  const collectOriginalSiblings = (fields: SchemaField[] = [], parent = '') => {
-    originalSiblingsByParent.set(parent, new Map(fields.map((field) => [field.name, field])));
-    for (const field of fields) {
-      if (Array.isArray(field.subFields)) collectOriginalSiblings(field.subFields as SchemaField[], parent ? `${parent}.${field.name}` : field.name);
-    }
-  };
-  collectOriginalSiblings(original?.sqlInstruction?.fields ?? []);
   const documentTabs = Array.isArray(document.tabs) ? document.tabs as Array<{ code?: string }> : [];
   const declaredSqlTabs = Array.isArray(document.sqlInstruction?.tabs) ? document.sqlInstruction.tabs as Array<{ code?: string }> : [];
   if (document.tabs !== undefined && !Array.isArray(document.tabs)) issues.push({ path: 'tabs', message: 'A lista de abas do programa precisa ser uma coleção de itens com código.' });
@@ -427,12 +504,17 @@ export function validateProgram(document: ProgramDocument, original?: ProgramDoc
       if (names.has(field.name)) issues.push({ path: `${path}.name`, message: `Nome duplicado entre campos irmãos: ${field.name}.` });
       names.add(field.name);
       if (!allowedTypes.has(field.fieldtype)) issues.push({ path: `${path}.fieldtype`, message: `Tipo de campo não permitido: ${field.fieldtype || '(vazio)'}.` });
-      const old = originalSiblingsByParent.get(parentPath)?.get(field.name);
-      if (old && old.fieldtype !== field.fieldtype) issues.push({ path: `${path}.fieldtype`, message: 'O tipo de um campo já carregado não pode ser alterado; exclua e crie outro.' });
       if (field.alias === undefined || String(field.alias).trim() === '') {
-        if (field.insertmode !== '919NE' || field.editmode !== '919NE') issues.push({ path: `${path}.alias`, message: 'Informe um rótulo para o campo visível.' });
+        const skipAlias = relaxedRootMeta && parentPath === '';
+        if (!skipAlias && (field.insertmode !== '919NE' || field.editmode !== '919NE')) {
+          issues.push({ path: `${path}.alias`, message: 'Informe um rótulo para o campo visível.' });
+        }
       }
-      for (const key of ['insertmode', 'editmode'] as const) if (parentPath === '' && field[key] === undefined) issues.push({ path: `${path}.${key}`, message: 'Selecione um modo para este campo.' });
+      for (const key of ['insertmode', 'editmode'] as const) {
+        if (parentPath === '' && field[key] === undefined && !relaxedRootMeta) {
+          issues.push({ path: `${path}.${key}`, message: 'Selecione um modo para este campo.' });
+        }
+      }
       for (const key of ['insertmode', 'editmode'] as const) if (field[key] !== undefined && !allowedModes.has(field[key]!)) issues.push({ path: `${path}.${key}`, message: 'Modo inválido. Use Pode editar, Só visualizar ou Não mostrar.' });
       if (field.length != null && !['918TX', '918CALC', '918NR'].includes(field.fieldtype)) issues.push({ path: `${path}.length`, message: 'Tamanho máximo só é permitido em Texto, Texto calculado e Número.' });
       if (field.numberOfDecimals != null && field.fieldtype !== '918NR') issues.push({ path: `${path}.numberOfDecimals`, message: 'Casas decimais só são permitidas em Número.' });
@@ -440,7 +522,8 @@ export function validateProgram(document: ProgramDocument, original?: ProgramDoc
       if (field.numberOfDecimals != null && (!Number.isInteger(Number(field.numberOfDecimals)) || Number(field.numberOfDecimals) < 0 || Number(field.numberOfDecimals) > 20)) issues.push({ path: `${path}.numberOfDecimals`, message: 'Casas decimais devem ser um inteiro maior ou igual a zero.' });
       if (field.mask === 'CUSTOM' || field.mask === 'custom') issues.push({ path: `${path}.mask`, message: 'A máscara personalizada precisa ser o padrão em si, não o marcador CUSTOM.' });
       if (field.fieldtype === '918LKB' || field.fieldtype === '918RB') {
-        if (!Array.isArray(field.list) || field.list.length === 0) issues.push({ path: `${path}.list`, message: 'Adicione ao menos uma opção.' });
+        const hasRemoteList = !!(field.lookupQuery || (field as SchemaField & { customComboCode?: string }).customComboCode || (field as SchemaField & { url?: string }).url);
+        if (!hasRemoteList && (!Array.isArray(field.list) || field.list.length === 0)) issues.push({ path: `${path}.list`, message: 'Adicione ao menos uma opção ou configure lookupQuery / combo remoto.' });
         const ids = new Set<string>();
         for (const [i, option] of (field.list ?? []).entries()) {
           if (!isRecord(option)) {
@@ -500,6 +583,10 @@ export function validateProgram(document: ProgramDocument, original?: ProgramDoc
       issues.push({ path: dependency.path, message: `O campo relacionado “${dependency.field}” não existe no grupo de ${dependency.sourcePath}.${where}` });
     }
     if (resolvedLower && (sourceLower === resolvedLower || sourceLower.startsWith(`${resolvedLower}.`))) issues.push({ path: dependency.path, message: 'Um campo não pode depender de si mesmo.' });
+    if (resolved) {
+      const scopeIssue = validateDependsFromFieldScope(dependency.sourcePath, dependency.field, pathIndex);
+      if (scopeIssue) issues.push({ path: dependency.path, message: scopeIssue.message });
+    }
   }
   if (original) {
     const protectedKeys = ['code', 'situationCode', 'type', 'process', 'finished', 'reviewed'];
@@ -510,6 +597,88 @@ export function validateProgram(document: ProgramDocument, original?: ProgramDoc
   return issues;
 }
 
+export function dedupeValidationIssues(issues: ValidationIssue[]): ValidationIssue[] {
+  const seen = new Set<string>();
+  return issues.filter((issue) => {
+    const key = `${issue.path}\0${issue.message}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+export type ValidateProgramContextsOptions = {
+  prefixNonList?: boolean;
+  includeCopySync?: boolean;
+};
+
+export function validateProgramContexts(
+  document: ProgramDocument,
+  original?: ProgramDocument,
+  options: ValidateProgramContextsOptions = {},
+): ValidationIssue[] {
+  const { prefixNonList = false, includeCopySync = true } = options;
+  const issues: ValidationIssue[] = [...validateProgram(document, original)];
+
+  for (const ctx of listEditorContexts(document)) {
+    if (ctx.id === 'list') continue;
+    const fields = readContextFields(document, ctx.id);
+    const mini: ProgramDocument = {
+      ...document,
+      sqlInstruction: { ...(document.sqlInstruction ?? {}), fields },
+    };
+    const miniOrig = original
+      ? {
+          ...original,
+          sqlInstruction: {
+            ...(original.sqlInstruction ?? {}),
+            fields: readContextFields(original, ctx.id),
+          },
+        }
+      : undefined;
+    const relaxed = ctx.kind !== 'list';
+    for (const issue of validateProgram(mini, miniOrig, { relaxedRootMeta: relaxed })) {
+      const path =
+        prefixNonList && !issue.path.startsWith(`${ctx.label}: `)
+          ? `${ctx.label}: ${issue.path}`
+          : issue.path;
+      const level = issueLevelForCopyContext({ ...issue, path });
+      issues.push({ ...issue, path, level });
+    }
+  }
+
+  if (includeCopySync) {
+    issues.push(
+      ...validateDependsFromAcrossCopies(
+        (document.sqlInstruction?.fields ?? []) as SchemaField[],
+        document.actions,
+      ),
+    );
+  }
+
+  return dedupeValidationIssues(issues);
+}
+
+/** Validação que espelha o PUT /api/programs (bloqueios de persistência). */
+export function validateProgramSaveBlocking(
+  document: ProgramDocument,
+  original?: ProgramDocument,
+  allowedRemovals?: Set<string>,
+  renames: FieldRename[] = [],
+): ValidationIssue[] {
+  if (!original) return validateProgram(document, original);
+  return [
+    ...validateSaveGuardrails(document, original, allowedRemovals, renames),
+    ...validateProgram(document, original),
+    ...validateDependsFromAcrossCopies((document.sqlInstruction?.fields ?? []) as SchemaField[], document.actions),
+  ];
+}
+
+export {
+  issueLevelForCopyContext,
+  isBlockingValidationIssue,
+  partitionValidationIssues,
+} from './validation-levels.js';
 export {
   appendChildAtPath,
   moveFieldAtPath,
@@ -532,10 +701,86 @@ export {
   appendFieldToContexts,
   changedFieldKeys,
   copyChangedKeys,
+  listContextsWithField,
+  removalKeysForContext,
+  removeFieldFromContexts,
+  renameFieldOnCopies,
+  rewriteDependsFrom,
   listEditorContexts,
   readContextFields,
+  schemaRail,
+  schemaRailAncestors,
   writeContextFields,
 } from './editor-context.js';
-export type { EditorContext } from './editor-context.js';
+export type { EditorContext, SchemaRailNode } from './editor-context.js';
 
-export { getEnabledSiblingToggle, shouldHideByEnabledSibling } from './visibility.js';
+export {
+  copyFieldToContexts,
+  detectFieldShapeDrift,
+  isStructuralFieldChange,
+  listCopyTargetContexts,
+  replaceFieldOnContexts,
+} from './field-copy.js';
+export type {
+  CopyFieldMode,
+  CopyFieldReport,
+  CopyFieldSkipReason,
+  CopyFieldTargetResult,
+  FieldShapeDrift,
+} from './field-copy.js';
+
+export {
+  appliedRecordFromItem,
+  applyRemediationItem,
+  buildRemediationPlan,
+  bulkApplyRemediation,
+  issueRelatesToFieldPath,
+  parseIssueContext,
+  remediationItemKey,
+  setFieldPropertyAtContext,
+  splitIssueFieldPath,
+} from './remediation.js';
+export type { AppliedRemediationRecord, RemediationFixKind, RemediationItem } from './remediation.js';
+
+export {
+  alignContextFieldsFromList,
+  detectContextFieldDrift,
+  detectProgramFieldDrift,
+} from './field-drift.js';
+export type { FieldDriftItem } from './field-drift.js';
+
+export {
+  countArrObjAncestors,
+  isSiblingFieldPath,
+  normalizeDependsFromInTree,
+  normalizeDependsFromSubtree,
+  parentFieldPath,
+  persistDependsFromField,
+  preferredDependFieldRef,
+  validateDependsFromFieldScope,
+} from './depends-from-scope.js';
+export type { DependsFromScopeCheck } from './depends-from-scope.js';
+
+export {
+  analyzeVisibility,
+  buildFieldPathIndex,
+  collectDependencyControls,
+  filterVisibleFields,
+  getEnabledSiblingToggle,
+  isDisabledByProgramOrigin,
+  isHiddenByProgramOrigin,
+  isValueTruthyForHide,
+  resolveDependTarget,
+  shouldHideByEnabledSibling,
+  visibilityReasonLabel,
+} from './visibility.js';
+export type {
+  AnalyzeVisibilityOptions,
+  DependControlRef,
+  FieldPathIndex,
+  FieldVisibility,
+  FormMode,
+  SimulatedValues,
+  VisibilityAnalysis,
+  VisibilityReason,
+} from './visibility.js';
