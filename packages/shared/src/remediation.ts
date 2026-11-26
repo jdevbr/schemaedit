@@ -22,6 +22,14 @@ const ISSUE_PROPERTY_SUFFIXES = [
 
 export type RemediationFixKind = 'set_property' | 'normalize_dependsFrom' | 'navigate_only';
 
+export type SplitIssueFieldPathResult = {
+  fieldPath: string;
+  property: string;
+  /** Índice da opção quando o issue aponta `…list.N.id|description`. */
+  listOptionIndex?: number;
+  listOptionProperty?: 'id' | 'description';
+};
+
 export type RemediationItem = {
   issue: ValidationIssue;
   contextId: string;
@@ -29,6 +37,8 @@ export type RemediationItem = {
   mongoHint: string;
   fieldPath: string;
   property: string;
+  listOptionIndex?: number;
+  listOptionProperty?: 'id' | 'description';
   currentValue?: unknown;
   suggested?: unknown;
   suggestedSource?: 'list' | 'default';
@@ -82,7 +92,27 @@ export function issueRelatesToFieldPath(
   return fp === fieldPath || fp.startsWith(`${fieldPath}.`);
 }
 
-export function splitIssueFieldPath(rawPath: string): { fieldPath: string; property: string } {
+const LIST_OPTION_DETAIL_RE = /^(.+)\.list\.(\d+)\.(id|description)$/;
+const LIST_OPTION_ITEM_RE = /^(.+)\.list\.(\d+)$/;
+
+export function splitIssueFieldPath(rawPath: string): SplitIssueFieldPathResult {
+  const detail = LIST_OPTION_DETAIL_RE.exec(rawPath);
+  if (detail) {
+    return {
+      fieldPath: detail[1]!,
+      property: 'list',
+      listOptionIndex: Number(detail[2]),
+      listOptionProperty: detail[3] as 'id' | 'description',
+    };
+  }
+  const itemOnly = LIST_OPTION_ITEM_RE.exec(rawPath);
+  if (itemOnly) {
+    return {
+      fieldPath: itemOnly[1]!,
+      property: 'list',
+      listOptionIndex: Number(itemOnly[2]),
+    };
+  }
   for (const suffix of ISSUE_PROPERTY_SUFFIXES) {
     const tail = `.${suffix}`;
     if (rawPath.endsWith(tail)) {
@@ -90,6 +120,21 @@ export function splitIssueFieldPath(rawPath: string): { fieldPath: string; prope
     }
   }
   return { fieldPath: rawPath, property: '' };
+}
+
+/** Resolve caminho até o ancestral existente na árvore (fallback após normalização). */
+export function resolveExistingFieldPath(fields: SchemaField[], fieldPath: string): string | null {
+  if (!fieldPath.trim()) return null;
+  if (readAtPath(fields, fieldPath)) return fieldPath;
+  const parts = fieldPath.split('.');
+  while (parts.length > 1) {
+    parts.pop();
+    const candidate = parts.join('.');
+    if (readAtPath(fields, candidate)) return candidate;
+  }
+  const root = parts[0];
+  if (root && readAtPath(fields, root)) return root;
+  return null;
 }
 
 export function parseIssueContext(
@@ -168,11 +213,19 @@ export function buildRemediationPlan(
   return issues.map((issue) => {
     const blocksSave = (issue.level ?? 'error') === 'error';
     const { contextId, contextLabel, relativePath } = parseIssueContext(issue.path, contexts);
-    const { fieldPath, property } = splitIssueFieldPath(relativePath);
+    const { fieldPath, property, listOptionIndex, listOptionProperty } = splitIssueFieldPath(relativePath);
     const ctx = contexts.find((c) => c.id === contextId);
     const fields = readContextFields(doc, contextId);
     const field = fieldPath ? readAtPath(fields, fieldPath) : null;
-    const currentValue = readProperty(field, property);
+    let currentValue = readProperty(field, property);
+    if (listOptionIndex !== undefined && Array.isArray(field?.list)) {
+      const opt = field.list[listOptionIndex];
+      if (listOptionProperty && opt && typeof opt === 'object') {
+        currentValue = (opt as Record<string, unknown>)[listOptionProperty];
+      } else {
+        currentValue = opt;
+      }
+    }
     const { value: suggested, source: suggestedSource } = suggestFromList(doc, fieldPath, property, field);
 
     let fixKind: RemediationFixKind = 'navigate_only';
@@ -189,6 +242,8 @@ export function buildRemediationPlan(
           mongoHint: ctx?.path ?? 'sqlInstruction.fields',
           fieldPath,
           property,
+          listOptionIndex,
+          listOptionProperty,
           currentValue: field.dependsFrom.field,
           suggested: preferred,
           suggestedSource: 'default',
@@ -216,6 +271,8 @@ export function buildRemediationPlan(
       mongoHint: ctx?.path ?? 'sqlInstruction.fields',
       fieldPath,
       property,
+      listOptionIndex,
+      listOptionProperty,
       currentValue,
       suggested,
       suggestedSource,

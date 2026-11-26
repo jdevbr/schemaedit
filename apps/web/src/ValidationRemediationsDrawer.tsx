@@ -56,7 +56,7 @@ type Props = {
   onApplyItem: (item: RemediationItem) => void;
   onApplyMany?: (items: RemediationItem[]) => void;
   onNavigate: (contextId: string, fieldPath: string, item?: RemediationItem) => void;
-  onEditField: (fieldPath: string) => void;
+  onEditField: (contextId: string, fieldPath: string) => void;
 };
 
 function groupByContext<T extends { contextLabel: string }>(items: T[]): Map<string, T[]> {
@@ -98,7 +98,17 @@ function RemediationRow({
         bgcolor: applied ? 'action.hover' : undefined,
         borderLeft: blocksSave === true ? '3px solid' : blocksSave === false ? '3px solid' : undefined,
         borderLeftColor: blocksSave === true ? 'error.main' : blocksSave === false ? 'info.light' : undefined,
+        cursor: item.fieldPath ? 'pointer' : undefined,
       }}
+      onClick={
+        item.fieldPath
+          ? (e) => {
+              const t = e.target as HTMLElement;
+              if (t.closest('button,a,input,[role="checkbox"]')) return;
+              onNavigate();
+            }
+          : undefined
+      }
     >
       <Stack direction="row" gap={1} flexWrap="wrap" mb={0.5} alignItems="center">
         {blocksSave === true && (
@@ -112,7 +122,13 @@ function RemediationRow({
             size="small"
             variant="outlined"
             color={item.property === 'list' ? 'secondary' : 'default'}
-            label={item.property === 'list' ? 'Opções do combo (list)' : `Propriedade: ${item.property}`}
+            label={
+              item.listOptionIndex !== undefined
+                ? `Combo · opção #${item.listOptionIndex + 1}${item.listOptionProperty ? ` · ${item.listOptionProperty}` : ''}`
+                : item.property === 'list'
+                  ? 'Opções do combo (list)'
+                  : `Propriedade: ${item.property}`
+            }
           />
         )}
         {applied && (
@@ -132,7 +148,11 @@ function RemediationRow({
         primary={
           <span className="mono">
             {item.fieldPath || item.issue.path}
-            {item.property ? `.${item.property}` : ''}
+            {item.listOptionIndex !== undefined
+              ? `.list[${item.listOptionIndex}]${item.listOptionProperty ? `.${item.listOptionProperty}` : ''}`
+              : item.property
+                ? `.${item.property}`
+                : ''}
           </span>
         }
         secondary={
@@ -160,7 +180,7 @@ function RemediationRow({
         )}
         {item.fieldPath && (
           <Button size="small" onClick={onEditField}>
-            Editar
+            {item.listOptionIndex !== undefined ? 'Editar combo' : 'Editar'}
           </Button>
         )}
         {item.canAutoFix && onApply && (!applied || resolved === false) && (
@@ -417,7 +437,7 @@ export function ValidationRemediationsDrawer({
                               onNavigate(item.contextId, item.fieldPath, item);
                               onClose();
                             }}
-                            onEditField={() => onEditField(item.fieldPath)}
+                            onEditField={() => onEditField(item.contextId, item.fieldPath)}
                             onApply={() => applyOne(item)}
                           />
                         );
@@ -454,7 +474,7 @@ export function ValidationRemediationsDrawer({
                       onNavigate(item.contextId, item.fieldPath, item);
                       onClose();
                     }}
-                    onEditField={() => onEditField(item.fieldPath)}
+                    onEditField={() => onEditField(item.contextId, item.fieldPath)}
                   />
                 ))}
               </List>

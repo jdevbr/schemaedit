@@ -737,10 +737,16 @@ export {
   issueRelatesToFieldPath,
   parseIssueContext,
   remediationItemKey,
+  resolveExistingFieldPath,
   setFieldPropertyAtContext,
   splitIssueFieldPath,
 } from './remediation.js';
-export type { AppliedRemediationRecord, RemediationFixKind, RemediationItem } from './remediation.js';
+export type {
+  AppliedRemediationRecord,
+  RemediationFixKind,
+  RemediationItem,
+  SplitIssueFieldPathResult,
+} from './remediation.js';
 
 export {
   alignContextFieldsFromList,

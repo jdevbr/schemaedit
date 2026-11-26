@@ -21,6 +21,7 @@ type Props = {
   field: SchemaField;
   before: SchemaField | null;
   candidates: EditorContext[];
+  sourceContextLabel?: string;
   onConfirm: (targetIds: string[], options: { forceReplace: boolean }) => void;
 };
 
@@ -31,6 +32,7 @@ export function CopyTargetsDialog({
   field,
   before,
   candidates,
+  sourceContextLabel,
   onConfirm,
 }: Props) {
   const structural = useMemo(
@@ -46,29 +48,33 @@ export function CopyTargetsDialog({
     setForceReplace(structural);
   }, [open, candidates, structural]);
 
+  const empty = !candidates.length;
+
   return (
     <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
-      <DialogTitle>Aplicar nas cópias deste campo</DialogTitle>
+      <DialogTitle>{empty ? 'Sem destinos para cópia' : 'Aplicar nas cópias deste campo'}</DialogTitle>
       <DialogContent>
         <Typography variant="body2" color="text.secondary" mb={2}>
           Caminho <span className="mono">{fieldPath}</span> · <strong>{field.alias || field.name}</strong>
         </Typography>
-        {structural && (
+        {!empty && structural && (
           <Alert severity="warning" sx={{ mb: 2 }}>
             Você alterou <strong>tipo de campo</strong> ou <strong>filhos (subFields)</strong>. O patch leve não
             replica isso — marque substituição completa para copiar o nó inteiro nas listas selecionadas.
           </Alert>
         )}
-        {!structural && (
+        {!empty && !structural && (
           <Alert severity="info" sx={{ mb: 2 }}>
             Serão copiadas só propriedades leves (alias, modos, dependsFrom, list, etc.). Tipo e filhos não mudam nas
             cópias.
           </Alert>
         )}
-        <Typography variant="subtitle2" gutterBottom>
-          Listas onde o mesmo caminho já existe
-        </Typography>
-        {candidates.map((ctx) => (
+        {!empty && (
+          <Typography variant="subtitle2" gutterBottom>
+            Listas onde o mesmo caminho já existe
+          </Typography>
+        )}
+        {!empty && candidates.map((ctx) => (
           <FormControlLabel
             key={ctx.id}
             control={
@@ -84,12 +90,20 @@ export function CopyTargetsDialog({
             label={`${ctx.label} (${ctx.path})`}
           />
         ))}
-        {!candidates.length && (
-          <Typography variant="body2" color="text.secondary">
-            Nenhuma outra lista contém este caminho.
-          </Typography>
+        {empty && (
+          <Alert severity="warning" sx={{ mt: 0.5 }}>
+            <Typography variant="body2" gutterBottom>
+              Nenhuma outra lista contém o caminho <span className="mono">{fieldPath}</span>
+              {sourceContextLabel ? ` além de “${sourceContextLabel}”` : ''}.
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              A cópia só funciona onde a árvore já tem o mesmo caminho relativo. Use <strong>Alinhar com listagem</strong> no
+              trilho de contextos ou crie o ramo nas outras listas antes de propagar. Campos com o mesmo <em>name</em> em outro
+              caminho não entram nesta lista.
+            </Typography>
+          </Alert>
         )}
-        {structural && (
+        {!empty && structural && (
           <FormControlLabel
             sx={{ mt: 1 }}
             control={
@@ -100,14 +114,22 @@ export function CopyTargetsDialog({
         )}
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose}>Cancelar</Button>
-        <Button
-          variant="contained"
-          disabled={!selected.length}
-          onClick={() => onConfirm(selected, { forceReplace: structural && forceReplace })}
-        >
-          Aplicar em {selected.length} lista(s)
-        </Button>
+        {empty ? (
+          <Button variant="contained" onClick={onClose}>
+            Fechar
+          </Button>
+        ) : (
+          <>
+            <Button onClick={onClose}>Cancelar</Button>
+            <Button
+              variant="contained"
+              disabled={!selected.length}
+              onClick={() => onConfirm(selected, { forceReplace: structural && forceReplace })}
+            >
+              Aplicar em {selected.length} lista(s)
+            </Button>
+          </>
+        )}
       </DialogActions>
     </Dialog>
   );

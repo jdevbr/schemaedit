@@ -199,7 +199,23 @@ export function FieldInspector({
       <Box className="schema-json"><CodeMirror value={text} height="322px" theme="light" extensions={editorExtensions} basicSetup={{ lineNumbers: true, foldGutter: true, highlightActiveLine: true, bracketMatching: true }} onChange={(value) => { setText(value); setDirty(true); setJsonError(''); }} /></Box>
       {jsonError && <Alert severity="error" sx={{ mt: 1 }}>{jsonError}</Alert>}
       {lockIdentity && dirty && <Typography variant="caption" color="text.secondary" display="block" mt={.5}>Se o texto mudar name ou fieldtype, o valor já gravado é mantido.</Typography>}
-      <Stack direction="row" gap={1} mt={1}><Button variant="outlined" onClick={apply} disabled={!dirty}>Aplicar nesta lista</Button>{onApplyCopies && <Button variant="contained" onClick={onApplyCopies}>Aplicar nas cópias deste campo</Button>}</Stack>
+      <Stack direction="row" gap={1} mt={1} flexWrap="wrap">
+        <Button variant="contained" onClick={apply} disabled={!dirty}>Aplicar nesta lista</Button>
+        {onApplyCopies && (
+          <Button
+            variant="outlined"
+            onClick={() => {
+              if (dirty) {
+                setJsonError('Aplique o JSON nesta lista antes de copiar para as outras listas.');
+                return;
+              }
+              onApplyCopies();
+            }}
+          >
+            Aplicar nas cópias deste campo
+          </Button>
+        )}
+      </Stack>
     </Box>
     <Dialog open={!!pending} onClose={() => setPending(null)}><DialogTitle>O JSON remove campos filhos</DialogTitle><DialogContent>
       <Alert severity="warning" sx={{ mb: 2 }}>Estes caminhos deixam de existir neste grupo. A exclusão entra no rascunho e só vai ao Mongo no Salvar.</Alert>

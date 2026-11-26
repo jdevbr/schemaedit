@@ -18,6 +18,7 @@ import { ValidationRemediationsDrawer, type RemediationSeverityScope } from './V
 import { ComboConditionalFields, DependsFromEditor } from './DependsFromEditor';
 import { DocsDrawer } from './DocsDrawer';
 import { FIELD_OPTIONS, FIELD_MODES, MASK_OPTIONS } from './domain/field-catalog';
+import { fieldListOptionsValid } from './domain/field-list-options';
 import { ContextRail } from './ContextRail';
 import { CopyReportDialog, CopyTargetsDialog, formatCopyReport } from './CopyTargetsDialog';
 import { FieldInspector } from './FieldInspector';
@@ -61,6 +62,7 @@ import {
   removalKeysForContext,
   removeFieldFromContexts,
   readContextFields,
+  resolveExistingFieldPath,
   writeContextFields,
   type AppliedRemediationRecord,
   type EditorContext,
@@ -133,6 +135,20 @@ function ProgramsPage() {
 }
 
 
+const WIZARD_FIELD_DEFAULTS = (): SchemaField =>
+  ({
+    name: '',
+    alias: '',
+    fieldtype: '918TX',
+    required: false,
+    order: 1,
+    insertmode: '919LE',
+    editmode: '919LE',
+    grid: false,
+    search: false,
+    primary: false,
+  }) as SchemaField;
+
 type FieldCopyPrompt = {
   path: string;
   field: SchemaField;
@@ -150,17 +166,17 @@ function FieldWizard({ open, onClose, initial, existing, childMode, siblings, ta
   const set = (key: string, value: unknown) => setDraft((old) => ({ ...old, [key]: value }));
   const setMode = (key: 'insertmode' | 'editmode', value: string) => set(key, value);
   const addOption = () => { const parsed = optionText.split('|'); const id = (parsed[0] ?? '').trim(); const description = (parsed[1] ?? '').trim(); if (!id || !description) { setError('Digite Valor | Rótulo para adicionar uma opção.'); return; } set('list', [...(draft.list ?? []), { id, description }]); setOptionText(''); setError(''); };
-  const optionIds = (draft.list ?? []).map((x) => String(x.id)); const listOk = !isOption || hasRemoteList || (!!draft.list?.length && draft.list.every(x => /^[a-zA-Z0-9_-]+$/.test(String(x.id)) && !!x.description.trim()) && new Set(optionIds).size === optionIds.length); const wizardValid = !!draft.name.trim() && /^[a-zA-Z][a-zA-Z0-9]*$/.test(draft.name) && !!draft.alias?.trim() && !siblings.some(x => x.name === draft.name && x.name !== initial.name) && (isContainer || !(draft.subFields?.length)) && listOk && (!childMode || !draft.name.toLowerCase().startsWith('enabled') || !siblings.some(x => x.name.toLowerCase().startsWith('enabled') && x.name !== draft.name && x.name !== initial.name)) && (draft.length === undefined || Number.isInteger(Number(draft.length)) && Number(draft.length) >= 0) && (draft.numberOfDecimals === undefined || Number.isInteger(Number(draft.numberOfDecimals)) && Number(draft.numberOfDecimals) >= 0);
-  const save = (scope: 'list' | 'copies') => { if (!draft.name.trim() || !draft.alias?.trim()) { setError('Preencha o nome técnico e o rótulo.'); return; } if (!/^[a-zA-Z][a-zA-Z0-9]*$/.test(draft.name)) { setError('O nome técnico deve começar com uma letra e conter somente letras e números.'); return; } if (siblings.some(x => x.name === draft.name && x.name !== initial.name)) { setError('Já existe um campo irmão com este nome.'); return; } if (!isContainer && (draft.subFields?.length ?? 0) > 0) { setError('Este campo tem filhos. O tipo precisa continuar Grupo ou Lista repetível.'); return; } if (isOption && !hasRemoteList && (!draft.list?.length || draft.list.some(x => !/^[a-zA-Z0-9_-]+$/.test(String(x.id)) || !String(x.description).trim()) || new Set(draft.list.map(x => String(x.id))).size !== draft.list.length)) { setError('Adicione opções válidas, ou informe lookupQuery no passo Condicionais.'); return; } if (draft.name.toLowerCase().startsWith('enabled') && siblings.some(x => x.name.toLowerCase().startsWith('enabled') && x.name !== draft.name && x.name !== initial.name)) { setError(`Este grupo já tem um interruptor (${siblings.find(x => x.name.toLowerCase().startsWith('enabled') && x.name !== initial.name)?.name}). O Admin só reconhece um.`); return; } if (draft.length !== undefined && draft.length !== null && (!Number.isInteger(Number(draft.length)) || Number(draft.length) < 0 || Number(draft.length) > 100000)) { setError('Tamanho deve ser um inteiro entre zero e 100000.'); return; } if (draft.numberOfDecimals !== undefined && draft.numberOfDecimals !== null && (!Number.isInteger(Number(draft.numberOfDecimals)) || Number(draft.numberOfDecimals) < 0 || Number(draft.numberOfDecimals) > 20)) { setError('Casas decimais devem ser um inteiro entre zero e 20.'); return; } let next: SchemaField = { ...draft, required: !!draft.required }; if (!['918TX', '918CALC', '918NR'].includes(next.fieldtype)) next.length = null; if (next.fieldtype !== '918NR') next.numberOfDecimals = null; if (isCheck) { if (String(draft.checkboxStorage) === 'SN') next.list = [{ id: 'S', description: 'checked' }, { id: 'N', description: 'unchecked' }]; else if (!specialCheckboxList && String(draft.checkboxStorage) === 'BOOLEAN') next.list = null; } if (next.dependsFrom?.field) { const idx = buildFieldPathIndex(contextFields); next.dependsFrom = { ...next.dependsFrom, field: persistDependsFromField(fieldPath, next.dependsFrom.field, idx) }; } next = fieldPath ? normalizeDependsFromSubtree(next, contextFields, fieldPath) : next; delete next.checkboxStorage; delete next.customMask; if (next.mask === 'CUSTOM' || next.mask === 'custom') delete next.mask; onSave(next, scope); };
+  const listOk = !isOption || hasRemoteList || fieldListOptionsValid(draft.list); const wizardValid = !!String(draft.name ?? '').trim() && /^[a-zA-Z][a-zA-Z0-9]*$/.test(String(draft.name ?? '')) && !!String(draft.alias ?? '').trim() && !siblings.some(x => x.name === draft.name && x.name !== initial.name) && (isContainer || !(draft.subFields?.length)) && listOk && (!childMode || !String(draft.name ?? '').toLowerCase().startsWith('enabled') || !siblings.some(x => x.name.toLowerCase().startsWith('enabled') && x.name !== draft.name && x.name !== initial.name)) && (draft.length === undefined || Number.isInteger(Number(draft.length)) && Number(draft.length) >= 0) && (draft.numberOfDecimals === undefined || Number.isInteger(Number(draft.numberOfDecimals)) && Number(draft.numberOfDecimals) >= 0);
+  const save = (scope: 'list' | 'copies') => { const fieldName = String(draft.name ?? '').trim(); const fieldAlias = String(draft.alias ?? '').trim(); if (!fieldName || !fieldAlias) { setError('Preencha o nome técnico e o rótulo.'); return; } if (!/^[a-zA-Z][a-zA-Z0-9]*$/.test(fieldName)) { setError('O nome técnico deve começar com uma letra e conter somente letras e números.'); return; } if (siblings.some(x => x.name === draft.name && x.name !== initial.name)) { setError('Já existe um campo irmão com este nome.'); return; } if (!isContainer && (draft.subFields?.length ?? 0) > 0) { setError('Este campo tem filhos. O tipo precisa continuar Grupo ou Lista repetível.'); return; } if (isOption && !hasRemoteList && !fieldListOptionsValid(draft.list)) { setError('Adicione opções válidas, ou informe lookupQuery no passo Condicionais.'); return; } if (draft.name.toLowerCase().startsWith('enabled') && siblings.some(x => x.name.toLowerCase().startsWith('enabled') && x.name !== draft.name && x.name !== initial.name)) { setError(`Este grupo já tem um interruptor (${siblings.find(x => x.name.toLowerCase().startsWith('enabled') && x.name !== initial.name)?.name}). O Admin só reconhece um.`); return; } if (draft.length !== undefined && draft.length !== null && (!Number.isInteger(Number(draft.length)) || Number(draft.length) < 0 || Number(draft.length) > 100000)) { setError('Tamanho deve ser um inteiro entre zero e 100000.'); return; } if (draft.numberOfDecimals !== undefined && draft.numberOfDecimals !== null && (!Number.isInteger(Number(draft.numberOfDecimals)) || Number(draft.numberOfDecimals) < 0 || Number(draft.numberOfDecimals) > 20)) { setError('Casas decimais devem ser um inteiro entre zero e 20.'); return; } let next: SchemaField = { ...draft, required: !!draft.required }; if (!['918TX', '918CALC', '918NR'].includes(next.fieldtype)) next.length = null; if (next.fieldtype !== '918NR') next.numberOfDecimals = null; if (isCheck) { if (String(draft.checkboxStorage) === 'SN') next.list = [{ id: 'S', description: 'checked' }, { id: 'N', description: 'unchecked' }]; else if (!specialCheckboxList && String(draft.checkboxStorage) === 'BOOLEAN') next.list = null; } if (next.dependsFrom?.field) { const idx = buildFieldPathIndex(contextFields); next.dependsFrom = { ...next.dependsFrom, field: persistDependsFromField(fieldPath, next.dependsFrom.field, idx) }; } next = fieldPath ? normalizeDependsFromSubtree(next, contextFields, fieldPath) : next; delete next.checkboxStorage; delete next.customMask; if (next.mask === 'CUSTOM' || next.mask === 'custom') delete next.mask; onSave(next, scope); };
   return <Dialog open={open} onClose={onClose} fullWidth maxWidth="md"><DialogTitle><Typography variant="h6">{existing ? 'Editar campo' : 'Novo campo'}</Typography><Typography variant="body2" color="text.secondary">Configure visualmente as propriedades do campo.</Typography></DialogTitle><DialogContent dividers>
     <Stepper activeStep={step} alternativeLabel sx={{ mb: 3 }}>{['O que é', 'Onde aparece', 'Detalhes do tipo', 'Regras', 'Condicionais'].map((x) => <Step key={x}><StepLabel>{x}</StepLabel></Step>)}</Stepper>
     {step === 0 && <Stack spacing={2}><FormControl fullWidth><InputLabel>Tipo de campo</InputLabel><Select value={draft.fieldtype} label="Tipo de campo (fieldtype)" onChange={(e) => { const fieldtype = String(e.target.value); setDraft((old) => ({ ...old, fieldtype, ...(!['918TX', '918CALC', '918NR'].includes(fieldtype) ? { length: null } : {}), ...(fieldtype !== '918NR' ? { numberOfDecimals: null } : {}) })); }}>{FIELD_OPTIONS.map(x => <MenuItem key={x.code} value={x.code}>{x.label}<Typography component="span" variant="caption" color="text.secondary" sx={{ ml: 1 }}>· {x.code}</Typography></MenuItem>)}</Select></FormControl><TextField label="Rótulo (alias)" value={draft.alias ?? ''} onChange={(e) => set('alias', e.target.value)} required /><TextField label="Nome técnico (name)" value={draft.name} onChange={(e) => { const name = e.target.value; set('name', name); if (childMode && name.toLowerCase().startsWith('enabled') && !draft.alias?.trim()) set('alias', 'Ativar?') }} required helperText="Comece com letra; use somente letras e números. Este é o identificador gravado no programa." /><Typography variant="caption" color="text.secondary">Código do catálogo: <Box component="span" className="mono">{draft.fieldtype}</Box></Typography></Stack>}
     {step === 1 && <Stack spacing={2}><FormControl fullWidth><InputLabel>Abas</InputLabel><Select multiple value={draft.tabs ?? []} label="Abas (tabs)" onChange={(e) => set('tabs', typeof e.target.value === 'string' ? e.target.value.split(',') : e.target.value as string[])} renderValue={(v) => Array.isArray(v) ? v.join(', ') : String(v)}>{tabs.map((tab) => <MenuItem key={tab} value={tab}><Checkbox checked={(draft.tabs ?? []).includes(tab)} />{tab}</MenuItem>)}</Select><FormHelperText>Sem aba, o campo não aparece nas telas de programas.</FormHelperText></FormControl>{childMode ? <Alert severity="info">Igual ao grupo pai. O Admin hoje ignora o modo do filho; o valor legado, se existir, é preservado.</Alert> : <><Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}><FormControl fullWidth><InputLabel>Na inclusão</InputLabel><Select value={draft.insertmode ?? '919LE'} label="Na inclusão (insertmode)" onChange={(e) => setMode('insertmode', String(e.target.value))}>{Object.entries(FIELD_MODES).map(([code, name]) => <MenuItem value={code} key={code}>{String(name)}</MenuItem>)}</Select></FormControl><FormControl fullWidth><InputLabel>Na edição</InputLabel><Select value={draft.editmode ?? '919LE'} label="Na edição (editmode)" onChange={(e) => setMode('editmode', String(e.target.value))}>{Object.entries(FIELD_MODES).map(([code, name]) => <MenuItem value={code} key={code}>{String(name)}</MenuItem>)}</Select></FormControl></Stack><FormHelperText>Só visualizar aparece na tela. A ação genérica do back só grava Pode editar.</FormHelperText></>}<FormControlLabel control={<Switch checked={!!draft.required} onChange={(e) => set('required', e.target.checked)} />} label="Obrigatório (required)" /></Stack>}
-    {step === 2 && <Stack spacing={2}>{['918TX', '918CALC', '918NR'].includes(draft.fieldtype) && <TextField type="number" label="Tamanho máximo (length)" value={draft.length ?? ''} onChange={(e) => set('length', e.target.value === '' ? null : Number(e.target.value))} inputProps={{ min: 0, step: 1 }} />}{draft.fieldtype === '918NR' && <TextField type="number" label="Casas decimais (numberOfDecimals)" value={draft.numberOfDecimals ?? ''} onChange={(e) => set('numberOfDecimals', e.target.value === '' ? null : Number(e.target.value))} inputProps={{ min: 0, step: 1 }} />}{['918TX', '918DT'].includes(draft.fieldtype) && <FormControl fullWidth><InputLabel>Máscara</InputLabel><Select value={MASK_OPTIONS.some(x => x.value === draft.mask) ? String(draft.mask ?? '') : ''} label="Máscara (mask)" onChange={(e) => set('mask', e.target.value === '' ? null : String(e.target.value))}>{MASK_OPTIONS.map(x => <MenuItem key={x.value || 'none'} value={x.value}>{x.label}</MenuItem>)}</Select>{typeof draft.mask === 'string' && draft.mask !== '' && !MASK_OPTIONS.some(x => x.value === draft.mask) && <FormHelperText>Máscara já gravada: {String(draft.mask)}. Escolha uma opção do catálogo para substituí-la.</FormHelperText>}</FormControl>}{isOption && <><Typography variant="subtitle2">Opções da lista</Typography><Stack direction="row" spacing={1}><TextField fullWidth size="small" placeholder="valor-id | Rótulo" value={optionText} onChange={(e) => setOptionText(e.target.value)} /><Button onClick={addOption} startIcon={<AddRounded />}>Adicionar</Button></Stack>{(draft.list ?? []).map((opt, i) => <Box className="option-row" key={`${opt.id}-${i}`} draggable onDragStart={(e) => { setDragOption(i); e.dataTransfer.setData('text/plain', String(i)); }} onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); const from = dragOption ?? Number(e.dataTransfer.getData('text/plain')); if (!Number.isInteger(from) || from === i) return; const next = [...(draft.list ?? [])]; const [moved] = next.splice(from, 1); next.splice(i, 0, moved); set('list', next); setDragOption(null); }} onDragEnd={() => setDragOption(null)}><TextField size="small" label="Valor (list[].id)" value={String(opt.id)} onChange={(e) => set('list', (draft.list ?? []).map((x, j) => j === i ? { ...x, id: e.target.value } : x))} /><TextField size="small" label="Rótulo (alias)" value={opt.description} onChange={(e) => set('list', (draft.list ?? []).map((x, j) => j === i ? { ...x, description: e.target.value } : x))} /><IconButton color="error" onClick={() => set('list', (draft.list ?? []).filter((_, j) => j !== i))}><DeleteOutlineRounded /></IconButton></Box>)}</>}{isCheck && (specialCheckboxList ? <Alert severity="info" action={String(draft.checkboxStorage) === 'SN' ? undefined : <Button color="inherit" size="small" onClick={() => set('checkboxStorage', 'SN')}>Normalizar para S/N</Button>}>{String(draft.checkboxStorage) === 'SN' ? 'A lista será gravada como S/N ao salvar este campo.' : `Lista especial já gravada (${String(draft.list?.[0]?.id)}/${String(draft.list?.[1]?.id)}). Ela será preservada até você confirmar a normalização.`}</Alert> : <FormControlLabel control={<Switch checked={String(draft.checkboxStorage) === 'SN' || (draft.list?.[0]?.id === 'S' && draft.list?.[1]?.id === 'N')} onChange={(e) => set('checkboxStorage', e.target.checked ? 'SN' : 'BOOLEAN')} />} label="Guardar como S/N" />)}{draft.fieldtype === '918CALC' && <Alert severity="info">O texto calculado não executa fórmula. Use “Só visualizar” para travar.</Alert>}{draft.fieldtype === '918IM' && <Alert severity="info">Extensões suportadas pelo Admin: JPEG, JPG e BMP.</Alert>}{isContainer && <Alert severity="info">Você pode concluir o grupo agora e adicionar os campos internos pela árvore; o documento só será enviado quando houver ao menos um filho.</Alert>}</Stack>}
+    {step === 2 && <Stack spacing={2}>{['918TX', '918CALC', '918NR'].includes(draft.fieldtype) && <TextField type="number" label="Tamanho máximo (length)" value={draft.length ?? ''} onChange={(e) => set('length', e.target.value === '' ? null : Number(e.target.value))} inputProps={{ min: 0, step: 1 }} />}{draft.fieldtype === '918NR' && <TextField type="number" label="Casas decimais (numberOfDecimals)" value={draft.numberOfDecimals ?? ''} onChange={(e) => set('numberOfDecimals', e.target.value === '' ? null : Number(e.target.value))} inputProps={{ min: 0, step: 1 }} />}{['918TX', '918DT'].includes(draft.fieldtype) && <FormControl fullWidth><InputLabel>Máscara</InputLabel><Select value={MASK_OPTIONS.some(x => x.value === draft.mask) ? String(draft.mask ?? '') : ''} label="Máscara (mask)" onChange={(e) => set('mask', e.target.value === '' ? null : String(e.target.value))}>{MASK_OPTIONS.map(x => <MenuItem key={x.value || 'none'} value={x.value}>{x.label}</MenuItem>)}</Select>{typeof draft.mask === 'string' && draft.mask !== '' && !MASK_OPTIONS.some(x => x.value === draft.mask) && <FormHelperText>Máscara já gravada: {String(draft.mask)}. Escolha uma opção do catálogo para substituí-la.</FormHelperText>}</FormControl>}{isOption && <><Typography variant="subtitle2">Opções da lista</Typography><Stack direction="row" spacing={1}><TextField fullWidth size="small" placeholder="valor-id | Rótulo" value={optionText} onChange={(e) => setOptionText(e.target.value)} /><Button onClick={addOption} startIcon={<AddRounded />}>Adicionar</Button></Stack>{(draft.list ?? []).map((opt, i) => <Box className="option-row" key={`${opt.id}-${i}`} draggable onDragStart={(e) => { setDragOption(i); e.dataTransfer.setData('text/plain', String(i)); }} onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); const from = dragOption ?? Number(e.dataTransfer.getData('text/plain')); if (!Number.isInteger(from) || from === i) return; const next = [...(draft.list ?? [])]; const [moved] = next.splice(from, 1); next.splice(i, 0, moved); set('list', next); setDragOption(null); }} onDragEnd={() => setDragOption(null)}><TextField size="small" label="Valor (list[].id)" value={String(opt.id)} onChange={(e) => set('list', (draft.list ?? []).map((x, j) => j === i ? { ...x, id: e.target.value } : x))} /><TextField size="small" label="Rótulo (alias)" value={opt.description ?? ''} onChange={(e) => set('list', (draft.list ?? []).map((x, j) => j === i ? { ...x, description: e.target.value } : x))} /><IconButton color="error" onClick={() => set('list', (draft.list ?? []).filter((_, j) => j !== i))}><DeleteOutlineRounded /></IconButton></Box>)}</>}{isCheck && (specialCheckboxList ? <Alert severity="info" action={String(draft.checkboxStorage) === 'SN' ? undefined : <Button color="inherit" size="small" onClick={() => set('checkboxStorage', 'SN')}>Normalizar para S/N</Button>}>{String(draft.checkboxStorage) === 'SN' ? 'A lista será gravada como S/N ao salvar este campo.' : `Lista especial já gravada (${String(draft.list?.[0]?.id)}/${String(draft.list?.[1]?.id)}). Ela será preservada até você confirmar a normalização.`}</Alert> : <FormControlLabel control={<Switch checked={String(draft.checkboxStorage) === 'SN' || (draft.list?.[0]?.id === 'S' && draft.list?.[1]?.id === 'N')} onChange={(e) => set('checkboxStorage', e.target.checked ? 'SN' : 'BOOLEAN')} />} label="Guardar como S/N" />)}{draft.fieldtype === '918CALC' && <Alert severity="info">O texto calculado não executa fórmula. Use “Só visualizar” para travar.</Alert>}{draft.fieldtype === '918IM' && <Alert severity="info">Extensões suportadas pelo Admin: JPEG, JPG e BMP.</Alert>}{isContainer && <Alert severity="info">Você pode concluir o grupo agora e adicionar os campos internos pela árvore; o documento só será enviado quando houver ao menos um filho.</Alert>}</Stack>}
         {step === 3 && <Stack spacing={1.5}><FormControlLabel control={<Switch checked={!!draft.grid} onChange={(e) => set('grid', e.target.checked)} />} label="Coluna na grade (grid)" /><FormControlLabel control={<Switch checked={!!draft.search} onChange={(e) => set('search', e.target.checked)} />} label="Entra na busca (search)" /><FormControlLabel control={<Switch checked={!!draft.primary} disabled={!!siblings.find(x => x.primary === true && x.name !== draft.name && x.name !== initial.name)} onChange={(e) => set('primary', e.target.checked)} />} label="Chave do registro (primary)" />{siblings.find(x => x.primary === true && x.name !== draft.name && x.name !== initial.name) && <FormHelperText>Já existe uma chave: {siblings.find(x => x.primary === true && x.name !== draft.name && x.name !== initial.name)?.name}</FormHelperText>}<TextField label="Esconder por origem (hiddenIfOrigins)" value={draft.hiddenIfOrigins ?? ''} onChange={(e) => set('hiddenIfOrigins', e.target.value)} helperText="Códigos separados por vírgula." /><TextField label="Desabilitar por origem (disableIfOrigins)" value={draft.disableIfOrigins ?? ''} onChange={(e) => set('disableIfOrigins', e.target.value)} helperText="O Admin compara a string inteira, não a lista." />{['918DT', '918NR', '918TX'].includes(draft.fieldtype) && <FormControlLabel control={<Switch checked={!!draft.filterBetween} onChange={(e) => set('filterBetween', e.target.checked)} />} label="Filtro de/até (filterBetween)" />}</Stack>}
     {step === 4 && <Stack spacing={2}>{existing && isStructuralFieldChange(initial, draft) && <Alert severity="warning">Tipo ou filhos mudaram em relação ao valor carregado. Ao usar <strong>Aplicar nas cópias</strong>, confirme a substituição completa do campo nas listas marcadas.</Alert>}<DependsFromEditor dependsFrom={draft.dependsFrom} contextFields={contextFields} allFieldPaths={allFieldPaths} ownerPath={fieldPath} onChange={(next) => set('dependsFrom', next)} /><ComboConditionalFields draft={draft} set={set} allFieldPaths={allFieldPaths} ownerPath={fieldPath} />{isContainer && <Alert severity="info">Em grupos, prefira um filho enabled* (nome começando com enabled) para esconder irmãos sem dependsFrom em cada campo.</Alert>}{childMode && draft.name.toLowerCase().startsWith('enabled') && <Alert severity="success">Este é um interruptor do grupo. Desmarcado, o Admin esconde os irmãos.</Alert>}</Stack>}
     {error && <Alert severity="error" sx={{ mt: 2 }}>{error}</Alert>}
-  </DialogContent><DialogActions sx={{ flexWrap: 'wrap', gap: 1 }}><Button onClick={onClose}>Cancelar</Button>{step > 0 && <Button startIcon={<ArrowBackRounded />} onClick={() => setStep(step - 1)}>Voltar</Button>}{step < 4 && <Button variant="outlined" endIcon={<ArrowForwardRounded />} onClick={() => { setError(''); setStep(step + 1) }}>Continuar</Button>}{step === 4 && <><Button variant="outlined" onClick={() => save('list')} disabled={!wizardValid}>Aplicar nesta lista</Button><Button variant="contained" onClick={() => save('copies')} disabled={!wizardValid}>Aplicar nas cópias deste campo</Button></>}</DialogActions></Dialog>;
+  </DialogContent><DialogActions sx={{ flexWrap: 'wrap', gap: 1 }}><Button onClick={onClose}>Cancelar</Button>{step > 0 && <Button startIcon={<ArrowBackRounded />} onClick={() => setStep(step - 1)}>Voltar</Button>}{step < 4 && <Button variant="outlined" endIcon={<ArrowForwardRounded />} onClick={() => { setError(''); setStep(step + 1) }}>Continuar</Button>}{step === 4 && <><Button variant="contained" onClick={() => save('list')} disabled={!wizardValid}>Aplicar nesta lista</Button><Button variant="outlined" onClick={() => save('copies')} disabled={!wizardValid}>Aplicar nas cópias deste campo</Button></>}</DialogActions></Dialog>;
 }
 
 function DeleteDialog({ open, path, field, hasCopies, onClose, onConfirm }: { open: boolean; path: string; field: SchemaField | null; hasCopies: boolean; onClose: () => void; onConfirm: (scope: 'list' | 'copies') => void }) {
@@ -261,7 +277,27 @@ function EditorPage() {
     });
     setNotice(`${items.length} correção(ões) aplicadas.`);
   };
-  const formInitial = useMemo(() => { if (wizard.path && context) return readAtPath(currentFields, wizard.path) ?? {} as SchemaField; const parent = wizard.parent ? readAtPath(currentFields, wizard.parent) : null; const siblingsForNew = parent?.subFields ?? currentFields; const tabForNew = !wizard.parent && context?.kind === 'action-form' && slice !== '__outside' && slice !== '__unmatched' ? [slice] : undefined; return { name: '', alias: '', fieldtype: '918TX', required: false, order: siblingsForNew.length + 1, insertmode: wizard.parent ? undefined : '919LE', editmode: wizard.parent ? undefined : '919LE', tabs: tabForNew, grid: false, search: false, primary: false } as SchemaField }, [wizard, currentFields, context, slice]);
+  const formInitial = useMemo(() => {
+    const parent = wizard.parent ? readAtPath(currentFields, wizard.parent) : null;
+    const siblingsForNew = parent?.subFields ?? currentFields;
+    const tabForNew =
+      !wizard.parent && context?.kind === 'action-form' && slice !== '__outside' && slice !== '__unmatched'
+        ? [slice]
+        : undefined;
+    if (wizard.path && context) {
+      const found = readAtPath(currentFields, wizard.path);
+      if (found) return clone(found);
+      const leaf = wizard.path.split('.').pop() ?? '';
+      return { ...WIZARD_FIELD_DEFAULTS(), name: leaf, order: siblingsForNew.length + 1 } as SchemaField;
+    }
+    return {
+      ...WIZARD_FIELD_DEFAULTS(),
+      order: siblingsForNew.length + 1,
+      insertmode: wizard.parent ? undefined : '919LE',
+      editmode: wizard.parent ? undefined : '919LE',
+      tabs: tabForNew,
+    } as SchemaField;
+  }, [wizard, currentFields, context, slice]);
   const update = (next: ProgramDocument) => {
     updateDraft(next);
     setIssues([]);
@@ -311,30 +347,32 @@ function EditorPage() {
         book.push({ contextId: context.id, from: fromPath, to: toPath });
       }
       select(toPath);
+      if (book.length) confirmRenames(book);
+      update(next);
       if (scope === 'copies') {
         const loadedField =
           loaded && context ? readAtPath(readContextFields(loaded, context.id), fromPath) : null;
         const before = loadedField ?? formInitial;
         const keys = changedFieldKeys(before, nextField, EDITABLE_FIELD_KEYS);
         const structural = isStructuralFieldChange(before, nextField);
-        if (!keys.length && fromPath === toPath && !structural) {
+        const renamed = fromPath !== toPath;
+        if (!keys.length && !renamed && !structural) {
           setNotice('Nenhuma propriedade desta lista difere do que foi carregado.');
-          setWizard({ open: false, path: null, parent: null });
-          return;
+        } else {
+          const targets = listCopyTargetContexts(next, toPath, context.id);
+          if (!targets.length) {
+            setNotice(`Alteração aplicada nesta lista. ${noCopyTargetsMessage}`);
+          } else {
+            setCopyPrompt({
+              path: toPath,
+              field: nextField,
+              before,
+              sourceContextId: context.id,
+              renameFrom: renamed ? fromPath : undefined,
+              renameTo: renamed ? toPath : undefined,
+            });
+          }
         }
-        update(next);
-        setCopyPrompt({
-          path: toPath,
-          field: nextField,
-          before,
-          sourceContextId: context.id,
-          renameFrom: fromPath !== toPath ? fromPath : undefined,
-          renameTo: fromPath !== toPath ? toPath : undefined,
-          pendingBooks: book,
-        });
-      } else {
-        if (book.length) confirmRenames(book);
-        update(next);
       }
     } else {
       const next = appendChild(draft, context.id, wizard.parent, field);
@@ -348,7 +386,23 @@ function EditorPage() {
     setWizard({ open: false, path: null, parent: null });
   };
   const openNew = (parent: string | null) => { if (parent) { const p = readAtPath(currentFields, parent); if (!p || !['918OBJ', '918ARR_OBJ'].includes(p.fieldtype)) { setEditorMessage('Campos filhos só podem ser criados dentro de Grupo ou Lista repetível.'); return; } } setWizard({ open: true, path: null, parent }); };
-  const openEdit = (path: string) => setWizard({ open: true, path, parent: null });
+  const navigateEditorContext = (contextId: string, fieldPath?: string) => {
+    setContextId(contextId);
+    const ctx = contexts.find((c) => c.id === contextId);
+    if (ctx?.kind === 'action-form' && ctx.actionIndex !== undefined && draft) {
+      setSlice(actionTabCatalog(draft, ctx.actionIndex)[0]?.code ?? '__outside');
+    } else {
+      setSlice('__outside');
+    }
+    if (fieldPath) select(fieldPath);
+  };
+  const openEdit = (path: string) => {
+    if (!context || !readAtPath(currentFields, path)) {
+      setEditorMessage('Campo não encontrado nesta lista. Troque de contexto no trilho lateral ou use “Ir para o campo” no centro de correções.');
+      return;
+    }
+    setWizard({ open: true, path, parent: null });
+  };
   const confirmRemovalForContext = (contextId: string, fields: SchemaField[], path: string) => {
     const descendants = collectFieldPaths(fields).filter((item) => item === path || item.startsWith(`${path}.`));
     confirmRemoval(removalKeysForContext(contextId, path), descendants.map((item) => removalKeysForContext(contextId, item)));
@@ -386,6 +440,13 @@ function EditorPage() {
   };
   const applyFieldJson = (field: SchemaField, removedPaths: string[]) => { if (!draft || !selectedPath || !context) return; for (const relative of removedPaths) { const full = `${selectedPath}.${relative}`; const fields = readContextFields(draft, context.id); confirmRemovalForContext(context.id, fields, full); } const normalized = normalizeDependsFromSubtree(field, currentFields, selectedPath); update(replaceField(draft, context.id, selectedPath, normalized)); setNotice('Trecho JSON aplicado nesta lista.'); };
   const deleteCopyCandidates = deleteInfo && draft ? listContextsWithField(draft, deleteInfo.path, context?.id) : excludePrompt && draft ? listContextsWithField(draft, excludePrompt.path, context?.id) : [];
+  const noCopyTargetsMessage =
+    'Nenhuma outra lista contém este caminho. Use “Alinhar com listagem” no trilho ou crie o ramo nas outras listas antes de “Aplicar nas cópias”.';
+  const resolveNavFieldPath = (contextId: string, fieldPath: string) => {
+    if (!draft) return fieldPath;
+    const fields = readContextFields(draft, contextId);
+    return resolveExistingFieldPath(fields, fieldPath) ?? fieldPath;
+  };
   const applyCopies = () => {
     if (!draft || !context || !selectedPath || !selected || !loaded) return;
     const pending = renames.find((item) => item.contextId === context.id && item.to === selectedPath);
@@ -400,6 +461,11 @@ function EditorPage() {
     const hasRename = !!(pending && pending.from !== pending.to);
     if (!keys.length && !hasRename && !structural) {
       setNotice('Nenhuma propriedade desta lista difere do que foi carregado.');
+      return;
+    }
+    const targets = listCopyTargetContexts(draft, selectedPath, context.id);
+    if (!targets.length) {
+      setNotice(noCopyTargetsMessage);
       return;
     }
     setCopyPrompt({
@@ -494,6 +560,11 @@ function EditorPage() {
       onApplyItem={applyRemediationItem}
       onApplyMany={applyRemediationMany}
       onNavigate={(contextId, fieldPath, item) => {
+        const resolved = resolveNavFieldPath(contextId, fieldPath);
+        if (draft && !readAtPath(readContextFields(draft, contextId), resolved)) {
+          setEditorMessage('Campo não encontrado na lista indicada pela correção. Troque de contexto no trilho.');
+          return;
+        }
         setContextId(contextId);
         const ctx = contexts.find((c) => c.id === contextId);
         if (ctx?.kind === 'action-form' && ctx.actionIndex !== undefined && draft) {
@@ -501,16 +572,29 @@ function EditorPage() {
         } else {
           setSlice('__outside');
         }
-        select(fieldPath);
+        select(resolved);
+        if (item?.listOptionIndex !== undefined) {
+          setNotice(
+            `Campo combo aberto — ajuste a opção #${item.listOptionIndex + 1}${item.listOptionProperty ? ` (${item.listOptionProperty})` : ''} no passo de opções do wizard.`,
+          );
+        }
         if (item) setFocusRemediationKey(remediationItemKey(item));
         setRemediationsOpen(false);
       }}
-      onEditField={(fieldPath) => {
-        openEdit(fieldPath);
+      onEditField={(contextId, fieldPath) => {
+        if (!draft) return;
+        const resolved = resolveNavFieldPath(contextId, fieldPath);
+        const fields = readContextFields(draft, contextId);
+        if (!readAtPath(fields, resolved)) {
+          setEditorMessage('Campo não encontrado na lista indicada pela correção. Use “Ir para o campo” ou troque de contexto.');
+          return;
+        }
+        navigateEditorContext(contextId, resolved);
         setRemediationsOpen(false);
+        setWizard({ open: true, path: resolved, parent: null });
       }}
     />
-    <FieldWizard open={wizard.open} onClose={() => setWizard({ open: false, path: null, parent: null })} initial={formInitial} existing={!!wizard.path && !!loaded && !!context && !!readAtPath(readContextFields(loaded, context.id), wizard.path)} childMode={!!wizard.parent || !!wizard.path?.includes('.')} siblings={wizard.path ? wizard.path.includes('.') ? (readAtPath(currentFields, wizard.path.slice(0, wizard.path.lastIndexOf('.')))?.subFields ?? []) : currentFields : wizard.parent ? (readAtPath(currentFields, wizard.parent)?.subFields ?? []) : currentFields} tabs={catalog.map((tab) => tab.code)} allFieldPaths={allFields(currentFields)} contextFields={currentFields} fieldPath={wizard.path ?? wizard.parent ?? ''} onSave={saveField} />
+    <FieldWizard open={wizard.open} onClose={() => setWizard({ open: false, path: null, parent: null })} initial={formInitial} existing={!!wizard.path && !!context && !!readAtPath(currentFields, wizard.path)} childMode={!!wizard.parent || !!wizard.path?.includes('.')} siblings={wizard.path ? wizard.path.includes('.') ? (readAtPath(currentFields, wizard.path.slice(0, wizard.path.lastIndexOf('.')))?.subFields ?? []) : currentFields : wizard.parent ? (readAtPath(currentFields, wizard.parent)?.subFields ?? []) : currentFields} tabs={catalog.map((tab) => tab.code)} allFieldPaths={allFields(currentFields)} contextFields={currentFields} fieldPath={wizard.path ?? wizard.parent ?? ''} onSave={saveField} />
     <DeleteDialog open={!!deleteInfo} path={deleteInfo?.path ?? ''} field={deleteInfo?.field ?? null} hasCopies={deleteCopyCandidates.length > 0} onClose={() => setDeleteInfo(null)} onConfirm={handleDeleteConfirm} />
     <Dialog open={!!excludePrompt} onClose={() => setExcludePrompt(null)} fullWidth maxWidth="sm"><DialogTitle>Remover este campo em outras listas?</DialogTitle><DialogContent><Typography variant="body2" color="text.secondary" mb={2}>Só aparecem listas que já têm este campo no mesmo caminho ({excludePrompt?.path}). Todas começam desmarcadas.</Typography>{deleteCopyCandidates.map((item) => <FormControlLabel key={item.id} control={<Checkbox checked={excludeIds.includes(item.id)} onChange={(event) => setExcludeIds((current) => event.target.checked ? [...current, item.id] : current.filter((id) => id !== item.id))} />} label={`${item.label} (${item.path})`} />)}</DialogContent><DialogActions><Button onClick={() => setExcludePrompt(null)}>Cancelar</Button><Button onClick={() => excludePrompt && performDelete(excludePrompt.path, [])}>Só nesta lista</Button><Button color="error" variant="contained" disabled={!excludeIds.length || !excludePrompt} onClick={() => excludePrompt && performDelete(excludePrompt.path, excludeIds)}>Remover nas listas marcadas</Button></DialogActions></Dialog>
     <Dialog open={newTabOpen} onClose={() => setNewTabOpen(false)}><DialogTitle>Nova aba</DialogTitle><DialogContent><Stack spacing={2} pt={1}><TextField label="Código" value={newTabCode} onChange={(e) => setNewTabCode(e.target.value)} helperText="Comece com letra minúscula; use letras e números." /><TextField label="Título" value={newTabTitle} onChange={(e) => setNewTabTitle(e.target.value)} /></Stack></DialogContent><DialogActions><Button onClick={() => setNewTabOpen(false)}>Cancelar</Button><Button variant="contained" onClick={addTab}>Criar aba</Button></DialogActions></Dialog>
@@ -523,6 +607,7 @@ function EditorPage() {
         field={copyPrompt.field}
         before={copyPrompt.before}
         candidates={copyCandidates}
+        sourceContextLabel={contexts.find((c) => c.id === copyPrompt.sourceContextId)?.label}
         onConfirm={confirmFieldCopy}
       />
     )}

@@ -6,7 +6,9 @@ import {
   issueRelatesToFieldPath,
   parseIssueContext,
   remediationItemKey,
+  resolveExistingFieldPath,
   setFieldPropertyAtContext,
+  splitIssueFieldPath,
 } from './remediation.js';
 import { listEditorContexts, readContextFields } from './editor-context.js';
 import { readAtPath } from './field-tree.js';
@@ -15,6 +17,75 @@ const f = (name: string, extras: Record<string, unknown> = {}): SchemaField =>
   ({ name, alias: name, fieldtype: '918TX', required: false, insertmode: '919LE', editmode: '919LE', ...extras });
 
 describe('remediation', () => {
+  it('splitIssueFieldPath normaliza índice de opção do combo', () => {
+    expect(splitIssueFieldPath('segmentations.typeOfAssessment.list.0.description')).toEqual({
+      fieldPath: 'segmentations.typeOfAssessment',
+      property: 'list',
+      listOptionIndex: 0,
+      listOptionProperty: 'description',
+    });
+    expect(splitIssueFieldPath('x.list.2.id')).toEqual({
+      fieldPath: 'x',
+      property: 'list',
+      listOptionIndex: 2,
+      listOptionProperty: 'id',
+    });
+    expect(splitIssueFieldPath('allowTargeting.enabled.alias')).toEqual({
+      fieldPath: 'allowTargeting.enabled',
+      property: 'alias',
+    });
+  });
+
+  it('resolveExistingFieldPath sobe até ancestral válido', () => {
+    const tree = [
+      f('segmentations', {
+        fieldtype: '918OBJ',
+        subFields: [f('typeOfAssessment', { fieldtype: '918LKB', list: [{ id: 'a', description: '' }] })],
+      }),
+    ];
+    expect(resolveExistingFieldPath(tree, 'segmentations.typeOfAssessment.list.0.description')).toBe(
+      'segmentations.typeOfAssessment',
+    );
+    expect(resolveExistingFieldPath(tree, 'segmentations.typeOfAssessment')).toBe('segmentations.typeOfAssessment');
+    expect(resolveExistingFieldPath(tree, 'missing.path')).toBe(null);
+  });
+
+  it('plano de remediação aponta campo pai para erro em opção do combo', () => {
+    const doc: ProgramDocument = {
+      code: 'P',
+      sqlInstruction: {
+        tableName: 'p',
+        fields: [f('x', { fieldtype: '918LKB', list: [{ id: 'ok', description: 'Ok' }] })],
+      },
+      actions: [
+        {
+          type: 'INSERT',
+          labels: [{ label: 'Inserir', language: '916PT-BR' }],
+          formFields: [
+            f('x', {
+              fieldtype: '918LKB',
+              list: [{ id: 'bad', description: '' }],
+            }),
+          ],
+        },
+      ],
+    };
+    const contexts = listEditorContexts(doc);
+    const ctx = contexts.find((c) => c.kind === 'action-form')!;
+    const plan = buildRemediationPlan(doc, [
+      {
+        path: `${ctx.label}: x.list.0.description`,
+        message: 'Informe o rótulo da opção.',
+        level: 'error',
+      },
+    ]);
+    expect(plan[0]?.fieldPath).toBe('x');
+    expect(plan[0]?.listOptionIndex).toBe(0);
+    expect(plan[0]?.listOptionProperty).toBe('description');
+    expect(plan[0]?.blocksSave).toBe(true);
+    expect(issueRelatesToFieldPath(`${ctx.label}: x.list.0.description`, ctx.id, contexts, 'x')).toBe(true);
+  });
+
   it('parseIssueContext extrai contexto pelo prefixo do label', () => {
     const doc: ProgramDocument = {
       code: 'P',
