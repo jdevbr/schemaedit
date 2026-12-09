@@ -176,7 +176,7 @@ Card com o `alias`. Cada item de `subFields` é outro `app-dynamic-form-field` n
 
 Largura interna: `918TA`, `918OBJ` e `918ARR_OBJ` em `col-md-12`; o resto em `col-md-6`.
 
-Os filhos recebem o `fieldmode` do pai. `editmode` / `insertmode` gravados no subcampo não são lidos. Exemplo no dump: `pointCostId` com `919SL` / `919NE` segue o modo do objeto pai.
+Filhos usam `insertmode` / `editmode` próprios quando gravados (`childFieldMode` no Admin Plus); omitidos, herdam o `fieldmode` do grupo pai. `919NE` no filho oculta só aquele campo dentro do card.
 
 O envio percorre `subFields` e formata checkbox com `list` e `918LKB`.
 
@@ -291,7 +291,7 @@ Programas usam `formatCadProgramasPayload` em cima de `getRawValue()`, com a mes
 ## O que o dump tem e a tela ignora
 
 - `defaultValue` (32 campos). O checkbox não nasce marcado por causa dessa chave.
-- `editmode` / `insertmode` dentro de `subFields`. Vale o modo do pai.
+- `editmode` / `insertmode` dentro de `subFields` só entram em efeito se gravados; senão herdam o pai.
 - `filterSwitchCase`, `noFilter`, `search`, `grid`, `primary`, `order` no desenho do input.
 - `list` do `918CKB` não muda o widget: continua um checkbox, não um grupo de opções.
 
@@ -305,7 +305,7 @@ Podem ser oferecidos no editor. Para o programa `CAD_PROGRAMAS` atual, não apar
 
 1. `name`, `fieldtype` e `required` sempre.
 2. `alias` em tudo que o usuário vê. Sem `alias`, o rótulo fica vazio (checkbox incluso).
-3. `insertmode` e `editmode` no campo de primeiro nível. Dentro de `918OBJ` / `918ARR_OBJ` eles hoje não mudam a tela.
+3. `insertmode` e `editmode` na raiz são obrigatórios no editor. Em `subFields`, configure no wizard para controlar visibilidade do filho no Admin Plus.
 4. `918LKB` e `918RB` exigem `list` com `id` e `description`.
 5. `918OBJ` e `918ARR_OBJ` exigem `subFields`.
 6. Um único campo `enabled*` por objeto, se a ideia é esconder o resto do card.

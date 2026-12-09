@@ -9,6 +9,7 @@ import {
   dedupeValidationIssues,
   validateProgram,
   validateProgramContexts,
+  validateProgramSaveBlocking,
   validateSaveGuardrails,
   copyChangedKeys,
   changedFieldKeys,
@@ -29,6 +30,35 @@ describe('validateProgram — relaxedRootMeta', () => {
   });
 });
 
+describe('validateProgramSaveBlocking', () => {
+  it('bloqueia length inválido em formFields de ação', () => {
+    const original: ProgramDocument = {
+      code: 'P',
+      sqlInstruction: { tableName: 'programs', fields: [field('title', '918TX', { length: 10 })] },
+      actions: [
+        {
+          type: 'INSERT',
+          labels: [{ label: 'Inserir', language: '916PT-BR' }],
+          formFields: [field('title', '918TX', { length: 10 })],
+        },
+      ],
+    };
+    const candidate: ProgramDocument = {
+      ...original,
+      actions: [
+        {
+          type: 'INSERT',
+          labels: [{ label: 'Inserir', language: '916PT-BR' }],
+          formFields: [field('title', '918TX', { length: -1 })],
+        },
+      ],
+    };
+    const issues = validateProgramSaveBlocking(candidate, original);
+    expect(issues.some((x) => x.path.endsWith('.length') && x.message.includes('Tamanho'))).toBe(true);
+    expect(validateProgram(candidate, original).some((x) => x.path.includes('title.length'))).toBe(false);
+  });
+});
+
 describe('validateProgramContexts', () => {
   it('remove issues duplicadas', () => {
     const dup = [
@@ -44,6 +74,40 @@ describe('validateProgram', () => {
   it('recusa nome duplicado entre irmãos', () => expect(validateProgram(base([field('title'), field('title')])).some((x) => x.message.includes('duplicado'))).toBe(true));
   it('recusa select sem opções', () => expect(validateProgram(base([field('status', '918LKB')])).some((x) => x.path.endsWith('.list'))).toBe(true));
   it('aceita select com lookupQuery e list vazia', () => expect(validateProgram(base([field('program', '918LKB', { list: [], lookupQuery: 'SELECT _id, name FROM programs' })])).some((x) => x.path.endsWith('.list'))).toBe(false));
+  it('aceita LKB com opções manuais de comparador e sem lookupQuery', () => {
+    const doc = base([field('operator', '918LKB', {
+      list: [
+        { id: '>', description: 'Maior que' },
+        { id: '<', description: 'Menor que' },
+        { id: '===', description: 'Igual a' },
+        { id: '>=', description: 'Maior ou igual a' },
+        { id: '<=', description: 'Menor ou igual a' },
+      ],
+    })]);
+    const issues = validateProgram(doc);
+    expect(issues.some((x) => x.path.includes('lookupQuery'))).toBe(false);
+    expect(issues.some((x) => x.path.includes('.list'))).toBe(false);
+  });
+  it('não exige irmão TX para LKB remoto na raiz', () => {
+    const doc = base([field('program', '918LKB', { list: [], lookupQuery: 'SELECT 1' })]);
+    expect(validateProgram(doc).some((x) => x.path.includes('lookupQuery') && x.level === 'warning')).toBe(false);
+  });
+  it('aceita par LKB+TX aninhado (campaignid/campaignname)', () => {
+    const group = field('row', '918OBJ', {
+      subFields: [
+        field('campaignid', '918LKB', { list: [], lookupQuery: 'SELECT _id, name FROM campaigns' }),
+        field('campaignname', '918TX', { alias: 'Campanha' }),
+      ],
+    });
+    expect(validateProgram(base([group])).some((x) => x.message.includes('campaignname'))).toBe(false);
+  });
+  it('avisa LKB remoto aninhado sem irmão 918TX', () => {
+    const group = field('row', '918OBJ', {
+      subFields: [field('campaignid', '918LKB', { list: [], lookupQuery: 'SELECT 1' })],
+    });
+    const issue = validateProgram(base([group])).find((x) => x.path.endsWith('lookupQuery') && x.level === 'warning');
+    expect(issue?.message).toContain('918TX');
+  });
   it('recusa segundo interruptor enabled no mesmo grupo', () => {
     const group = field('settings', '918OBJ', { subFields: [field('enabledOne', '918CKB'), field('enabledTwo', '918CKB')] });
     expect(validateProgram(base([group])).some((x) => x.message.includes('segundo') || x.message.includes('interruptor'))).toBe(true);
@@ -183,7 +247,7 @@ describe('buildProgramForSave — listas independentes', () => {
     original.actions = [{
       type: 'INSERT',
       customHandler: 'KEEP',
-      formFields: [field('code', '918TX', { alias: 'Código', tabs: ['general'], lookupQuery: 'SELECT 1' })],
+      formFields: [field('code', '918LKB', { alias: 'Código', tabs: ['general'], list: [], lookupQuery: 'SELECT 1' })],
       actions: [{ type: 'INSERT', sqlInstruction: { tableName: 't', fields: [field('code', '918TX', { alias: 'Código SQL' })] } }],
     }, {
       type: 'DELETE',
@@ -196,6 +260,7 @@ describe('buildProgramForSave — listas independentes', () => {
     expect(saved.actions?.[0].formFields?.map((item) => item.name)).toEqual(['code']);
     expect(saved.actions?.[0].formFields?.[0].alias).toBe('Código');
     expect(saved.actions?.[0].formFields?.[0].tabs).toEqual(['general']);
+    expect(saved.actions?.[0].formFields?.[0].fieldtype).toBe('918LKB');
     expect(saved.actions?.[0].formFields?.[0].lookupQuery).toBe('SELECT 1');
     expect((saved.actions?.[0] as { customHandler?: string }).customHandler).toBe('KEEP');
     const sql = (saved.actions?.[0] as { actions: Array<{ sqlInstruction: { fields: SchemaField[] } }> }).actions[0].sqlInstruction.fields;
@@ -336,6 +401,24 @@ describe('mergeFieldsByName', () => {
     expect('dependsFrom' in result).toBe(false);
   });
 
+  it('apaga length e numberOfDecimals quando o candidato omite a chave', () => {
+    const original = [field('qty', '918CKB', { length: 50, numberOfDecimals: 4 })];
+    const edited = [field('qty', '918CKB')];
+    const result = mergeFieldsByName(original, edited)[0];
+    expect(result.length).toBeUndefined();
+    expect(result.numberOfDecimals).toBeUndefined();
+    expect('length' in result).toBe(false);
+    expect('numberOfDecimals' in result).toBe(false);
+  });
+
+  it('apaga length e numberOfDecimals quando o candidato envia null', () => {
+    const original = [field('qty', '918NR', { length: 10, numberOfDecimals: 2 })];
+    const edited = [field('qty', '918NR', { length: null, numberOfDecimals: null })];
+    const result = mergeFieldsByName(original, edited)[0];
+    expect('length' in result).toBe(false);
+    expect('numberOfDecimals' in result).toBe(false);
+  });
+
   it('aplica o JSON no campo canônico e preserva chave desconhecida', () => {
     const current = field('clientId', '918TX', { defaultValue: 'abc', dependsFrom: { field: 'enabled', value: 'true' }, customMask: '99', mask: 'CPF', subFields: [field('keep')] });
     const { field: next, removedChildPaths } = mergeFieldFromJson(current, { name: 'outro', fieldtype: '918NR', alias: 'Client ID', mask: 'CUSTOM', defaultValue: 'mudou' }, true);
@@ -345,7 +428,8 @@ describe('mergeFieldsByName', () => {
     expect(next.defaultValue).toBe('abc');
     expect(next.mask).toBeUndefined();
     expect(next.customMask).toBeUndefined();
-    expect(next.dependsFrom).toBeNull();
+    expect(next.dependsFrom).toBeUndefined();
+    expect('dependsFrom' in next).toBe(false);
     expect(next.subFields?.map((child) => child.name)).toEqual(['keep']);
     expect(removedChildPaths).toEqual([]);
   });
@@ -357,6 +441,52 @@ describe('mergeFieldsByName', () => {
     const kept = mergeFieldFromJson(current, { alias: 'Microsoft' }, true);
     expect(kept.field.subFields?.map((child) => child.name)).toEqual(['enabled', 'clientId']);
     expect(kept.removedChildPaths).toEqual([]);
+  });
+
+  it('remove lookupQuery legado do merge quando o candidato omite a chave', () => {
+    const original = [
+      field('campaigns', '918ARR_OBJ', {
+        lookupQuery: 'SELECT 1',
+        subFields: [
+          field('campaignname', '918TX', { lookupQuery: 'SELECT 1' }),
+          field('campaignid', '918LKB', { list: [], lookupQuery: 'SELECT _id, name FROM campaigns' }),
+        ],
+      }),
+    ];
+    const edited = [
+      field('campaigns', '918ARR_OBJ', {
+        subFields: [
+          field('campaignname', '918TX', { length: 255 }),
+          field('campaignid', '918LKB', { list: [], lookupQuery: 'SELECT _id, name FROM campaigns' }),
+        ],
+      }),
+    ];
+    const merged = mergeFieldsByName(original, edited)[0];
+    expect(merged.lookupQuery).toBeUndefined();
+    expect('lookupQuery' in merged).toBe(false);
+    const nameField = merged.subFields?.find((x) => x.name === 'campaignname');
+    expect(nameField?.lookupQuery).toBeUndefined();
+    expect(merged.subFields?.find((x) => x.name === 'campaignid')?.lookupQuery).toBe('SELECT _id, name FROM campaigns');
+  });
+
+  it('mergeFieldFromJson omite lookupQuery do JSON e limpa em TX / ARR_OBJ', () => {
+    const current = field('campaigns', '918ARR_OBJ', {
+      lookupQuery: 'SELECT 1',
+      subFields: [field('campaignname', '918TX', { lookupQuery: 'SELECT 1' })],
+    });
+    const { field: next } = mergeFieldFromJson(
+      current,
+      {
+        subFields: [
+          field('campaignid', '918LKB', { list: [], lookupQuery: 'SELECT 2' }),
+          field('campaignname', '918TX', { length: 100 }),
+        ],
+      },
+      true,
+    );
+    expect(next.lookupQuery).toBeUndefined();
+    expect(next.subFields?.map((c) => c.name)).toEqual(['campaignid', 'campaignname']);
+    expect(next.subFields?.find((c) => c.name === 'campaignname')?.lookupQuery).toBeUndefined();
   });
 });
 
@@ -482,6 +612,28 @@ describe('buildProgramForSave', () => {
     const saved = buildProgramForSave(original, { ...original }, 'Schema Editor');
     expect(saved.tabs).toBeUndefined();
     expect(saved.sqlInstruction?.tabs).toBeUndefined();
+  });
+
+  it('remove length inválido do formulário de ação quando o candidato omite a chave', () => {
+    const original: ProgramDocument = {
+      code: 'P',
+      sqlInstruction: { fields: [field('title')] },
+      actions: [{
+        type: 'INSERT',
+        formFields: [field('flag', '918CKB', { length: 50 })],
+      }],
+    };
+    const candidate: ProgramDocument = {
+      ...original,
+      actions: [{
+        type: 'INSERT',
+        formFields: [field('flag', '918CKB')],
+      }],
+    };
+    const saved = buildProgramForSave(original, candidate, 'Schema Editor');
+    const formField = saved.actions![0].formFields![0] as SchemaField;
+    expect(formField.length).toBeUndefined();
+    expect('length' in formField).toBe(false);
   });
 });
 

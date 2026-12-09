@@ -61,7 +61,13 @@ export function FieldRemediationPanel({ items, appliedRecords = [], appliedKeys,
                     ? ` · Sugestão (${item.suggestedSource ?? '?'}): ${JSON.stringify(item.suggested)}`
                     : ''}
                 </Typography>
-                {item.canAutoFix && !applied && (
+                {!item.canAutoFix &&
+                  (item.suggested !== undefined || item.listOptionIndex !== undefined) && (
+                    <Typography variant="caption" color="text.secondary">
+                      Esta sugestão não altera o valor neste contexto; use Editar combo ou ajuste manual.
+                    </Typography>
+                  )}
+                {item.canAutoFix && (
                   <Box>
                     <Button size="small" variant="contained" onClick={() => onApply(item)}>
                       Aplicar sugestão
@@ -70,7 +76,7 @@ export function FieldRemediationPanel({ items, appliedRecords = [], appliedKeys,
                 )}
                 {applied && (
                   <Typography variant="caption" color="text.secondary">
-                    A validação não lista mais este bloqueio se a correção resolveu o problema.
+                    Aplicado nesta sessão · o bloqueio ainda aparece na validação até o valor ser corrigido.
                   </Typography>
                 )}
               </Stack>

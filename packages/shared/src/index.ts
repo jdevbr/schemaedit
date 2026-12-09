@@ -19,8 +19,9 @@ export type ProgramDocument = Record<string, any> & {
   sqlInstruction?: Record<string, any> & { fields?: SchemaField[]; tabs?: Array<{ code: string; labels?: Array<{ label?: string; language?: string }> }>; tableName?: string; tableJoins?: unknown[] };
   actions?: Array<Record<string, any> & { type?: string; formFields?: SchemaField[] }>;
 };
+export { listOptionIdValid, LIST_OPTION_ID_PATTERN } from './list-option.js';
 export type { ValidationIssueLevel } from './validation-levels.js';
-import type { ValidationIssueLevel } from './validation-levels.js';
+import { isBlockingValidationIssue, type ValidationIssueLevel } from './validation-levels.js';
 export type ValidationIssue = { path: string; message: string; level?: ValidationIssueLevel };
 
 export type ValidateProgramOptions = {
@@ -33,6 +34,12 @@ import { issueLevelForCopyContext } from './validation-levels.js';
 import { actionKind, listEditorContexts, readContextFields } from './editor-context.js';
 import { readAtPath } from './field-tree.js';
 import { validateDependsFromFieldScope } from './depends-from-scope.js';
+import {
+  fieldHasRemoteList,
+  stripRemoteComboPropsUnlessLkb,
+  validateNestedLookupDisplayField,
+} from './nested-lookup-display.js';
+import { listOptionIdValid } from './list-option.js';
 import { buildFieldPathIndex, resolveDependTarget } from './visibility.js';
 
 export const FIELD_TYPES: Record<string, { label: string; control: string; valueShape: string; extra: string[] }> = {
@@ -377,6 +384,16 @@ export function buildProgramForSave(original: ProgramDocument, candidate: Progra
   return merged;
 }
 
+const JSON_CLEAR_WHEN_ABSENT = new Set([
+  'dependsFrom',
+  'list',
+  'mask',
+  'length',
+  'numberOfDecimals',
+  'lookupQuery',
+  'afterLookup',
+]);
+
 export function mergeFieldsByName(original: SchemaField[] = [], edited: SchemaField[] = [], renames: FieldRename[] = [], contextId = 'list', originalParent = '', editedParent = ''): SchemaField[] {
   const previous = new Map(original.map((field) => [field.name, field]));
   return edited.map((field, index) => {
@@ -385,10 +402,12 @@ export function mergeFieldsByName(original: SchemaField[] = [], edited: SchemaFi
       ? original.find((candidate) => rewritePath(originalParent ? `${originalParent}.${candidate.name}` : candidate.name, renames, contextId) === editedPath)
       : previous.get(field.name);
     const merged: SchemaField = { ...(old ?? {}) } as SchemaField;
-    const clearOnNull = new Set(['dependsFrom', 'list', 'mask', 'length', 'numberOfDecimals']);
     for (const key of EDITABLE_FIELD_KEYS) {
-      if (!(key in field)) continue;
-      if (field[key] === null && clearOnNull.has(key)) delete merged[key];
+      if (!(key in field)) {
+        if (JSON_CLEAR_WHEN_ABSENT.has(key)) delete merged[key];
+        continue;
+      }
+      if (field[key] === null && JSON_CLEAR_WHEN_ABSENT.has(key)) delete merged[key];
       else merged[key] = field[key];
     }
     merged.order = index + 1;
@@ -399,11 +418,9 @@ export function mergeFieldsByName(original: SchemaField[] = [], edited: SchemaFi
       const nextOriginalParent = old ? (originalParent ? `${originalParent}.${old.name}` : old.name) : editedPath;
       merged.subFields = mergeFieldsByName(Array.isArray(old?.subFields) ? old.subFields as SchemaField[] : [], field.subFields, renames, contextId, nextOriginalParent, editedPath);
     }
-    return merged;
+    return stripRemoteComboPropsUnlessLkb(merged);
   });
 }
-
-const JSON_CLEAR_WHEN_ABSENT = new Set(['dependsFrom', 'list', 'mask', 'length', 'numberOfDecimals']);
 
 function nestedFieldPaths(fields: SchemaField[] | undefined, prefix = ''): string[] {
   const paths: string[] = [];
@@ -421,8 +438,10 @@ function sanitizeEditedField(field: SchemaField): SchemaField {
   delete next.customMask;
   delete next.checkboxStorage;
   if (next.mask === 'CUSTOM' || next.mask === 'custom') delete next.mask;
-  if (Array.isArray(next.subFields)) next.subFields = next.subFields.map((child) => sanitizeEditedField(child));
-  return next;
+  if (Array.isArray(next.subFields)) {
+    next.subFields = next.subFields.map((child) => stripRemoteComboPropsUnlessLkb(sanitizeEditedField(child)));
+  }
+  return stripRemoteComboPropsUnlessLkb(next);
 }
 
 /** Aplica o JSON do campo selecionado sobre o objeto canônico, sem apagar chaves que o save preserva. */
@@ -431,8 +450,11 @@ export function mergeFieldFromJson(current: SchemaField, incoming: unknown, lock
   const next: SchemaField = { ...current };
   for (const key of EDITABLE_FIELD_KEYS) {
     if (key === 'name' || key === 'fieldtype' || key === 'subFields' || key === 'order') continue;
-    if (key in incoming) (next as Record<string, unknown>)[key] = incoming[key];
-    else if (JSON_CLEAR_WHEN_ABSENT.has(key)) (next as Record<string, unknown>)[key] = null;
+    if (key in incoming) {
+      const value = incoming[key];
+      if (value === null && JSON_CLEAR_WHEN_ABSENT.has(key)) delete (next as Record<string, unknown>)[key];
+      else (next as Record<string, unknown>)[key] = value;
+    } else if (JSON_CLEAR_WHEN_ABSENT.has(key)) delete (next as Record<string, unknown>)[key];
   }
   if (lockIdentity) {
     next.name = current.name;
@@ -451,9 +473,9 @@ export function mergeFieldFromJson(current: SchemaField, incoming: unknown, lock
     const nextChildren = incoming.subFields.filter(isRecord) as SchemaField[];
     const after = new Set(nestedFieldPaths(nextChildren));
     removedChildPaths = nestedFieldPaths(current.subFields).filter((path) => !after.has(path));
-    next.subFields = nextChildren;
+    next.subFields = nextChildren.map((child) => stripRemoteComboPropsUnlessLkb(sanitizeEditedField(child)));
   }
-  return { field: sanitizeEditedField(next), removedChildPaths };
+  return { field: stripRemoteComboPropsUnlessLkb(sanitizeEditedField(next)), removedChildPaths };
 }
 
 export function validateProgram(
@@ -522,8 +544,8 @@ export function validateProgram(
       if (field.numberOfDecimals != null && (!Number.isInteger(Number(field.numberOfDecimals)) || Number(field.numberOfDecimals) < 0 || Number(field.numberOfDecimals) > 20)) issues.push({ path: `${path}.numberOfDecimals`, message: 'Casas decimais devem ser um inteiro maior ou igual a zero.' });
       if (field.mask === 'CUSTOM' || field.mask === 'custom') issues.push({ path: `${path}.mask`, message: 'A máscara personalizada precisa ser o padrão em si, não o marcador CUSTOM.' });
       if (field.fieldtype === '918LKB' || field.fieldtype === '918RB') {
-        const hasRemoteList = !!(field.lookupQuery || (field as SchemaField & { customComboCode?: string }).customComboCode || (field as SchemaField & { url?: string }).url);
-        if (!hasRemoteList && (!Array.isArray(field.list) || field.list.length === 0)) issues.push({ path: `${path}.list`, message: 'Adicione ao menos uma opção ou configure lookupQuery / combo remoto.' });
+        const hasRemoteList = fieldHasRemoteList(field);
+        if (!hasRemoteList && (!Array.isArray(field.list) || field.list.length === 0)) issues.push({ path: `${path}.list`, message: 'Sem opções na lista: adicione ao menos uma manualmente, ou configure lookupQuery / combo remoto para o backend preencher a lista quando ela estiver vazia.' });
         const ids = new Set<string>();
         for (const [i, option] of (field.list ?? []).entries()) {
           if (!isRecord(option)) {
@@ -532,11 +554,12 @@ export function validateProgram(
           }
           const id = String(option.id);
           if (!id || ids.has(id)) issues.push({ path: `${path}.list.${i}.id`, message: 'O valor da opção é obrigatório e deve ser único.' });
-          if (!/^[a-zA-Z0-9_-]+$/.test(id)) issues.push({ path: `${path}.list.${i}.id`, message: 'Use somente letras, números, hífen e sublinhado no valor da opção.' });
+          if (!listOptionIdValid(id)) issues.push({ path: `${path}.list.${i}.id`, message: 'O valor da opção aceita letras, números, hífen, sublinhado e os comparadores >, < e =.' });
           if (typeof option.description !== 'string' || !option.description.trim()) issues.push({ path: `${path}.list.${i}.description`, message: 'Informe o rótulo da opção.' });
           ids.add(id);
         }
       }
+      issues.push(...validateNestedLookupDisplayField(field, path, parentType, fields));
       if ((field.fieldtype === '918CKB' || field.fieldtype === '918BL') && field.list != null) {
         if (!Array.isArray(field.list)) {
           issues.push({ path: `${path}.list`, message: 'A lista do checkbox deve ser uma coleção de itens válida.' });
@@ -659,19 +682,24 @@ export function validateProgramContexts(
   return dedupeValidationIssues(issues);
 }
 
-/** Validação que espelha o PUT /api/programs (bloqueios de persistência). */
+/**
+ * Bloqueios de persistência alinhados ao editor (save) e ao PUT /api/programs/:code.
+ * Combina `validateSaveGuardrails` + `validateProgramContexts` (todos os contextos, incl. formFields de ações)
+ * e retorna somente issues com nível bloqueante (warnings de alias/modos em cópias são omitidos).
+ */
 export function validateProgramSaveBlocking(
   document: ProgramDocument,
   original?: ProgramDocument,
   allowedRemovals?: Set<string>,
   renames: FieldRename[] = [],
 ): ValidationIssue[] {
-  if (!original) return validateProgram(document, original);
-  return [
-    ...validateSaveGuardrails(document, original, allowedRemovals, renames),
-    ...validateProgram(document, original),
-    ...validateDependsFromAcrossCopies((document.sqlInstruction?.fields ?? []) as SchemaField[], document.actions),
-  ];
+  const issues: ValidationIssue[] = original
+    ? [
+        ...validateSaveGuardrails(document, original, allowedRemovals, renames),
+        ...validateProgramContexts(document, original, { prefixNonList: false, includeCopySync: true }),
+      ]
+    : validateProgramContexts(document, original, { prefixNonList: false, includeCopySync: true });
+  return issues.filter(isBlockingValidationIssue);
 }
 
 export {
@@ -687,6 +715,8 @@ export {
   replaceFieldAtPath,
   transformAtPath,
 } from './field-tree.js';
+
+export { moveFieldInDocument, propagateFieldOrderFromList } from './field-order.js';
 
 export {
   syncActions,
@@ -734,6 +764,7 @@ export {
   applyRemediationItem,
   buildRemediationPlan,
   bulkApplyRemediation,
+  remediationSuggestedEqualsCurrent,
   issueRelatesToFieldPath,
   parseIssueContext,
   remediationItemKey,
@@ -790,3 +821,15 @@ export type {
   VisibilityAnalysis,
   VisibilityReason,
 } from './visibility.js';
+
+export {
+  fieldHasRemoteList,
+  hasNestedLookupDisplayLabelSibling,
+  isNestedLookupDisplayLabelSibling,
+  NESTED_LKB_GRID_MISLEADING,
+  NESTED_LKB_MISSING_LABEL_SIBLING,
+  NESTED_TX_WITH_LOOKUP_QUERY,
+  REMOTE_COMBO_PROP_KEYS,
+  stripRemoteComboPropsUnlessLkb,
+  validateNestedLookupDisplayField,
+} from './nested-lookup-display.js';

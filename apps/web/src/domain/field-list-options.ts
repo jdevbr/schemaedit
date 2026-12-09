@@ -1,8 +1,8 @@
+import { listOptionIdValid } from '@schema/shared';
+
 export type FieldListOption = { id: unknown; description?: string | null };
 
-export function listOptionIdValid(id: unknown): boolean {
-  return /^[a-zA-Z0-9_-]+$/.test(String(id ?? ''));
-}
+export { listOptionIdValid };
 
 export function listOptionDescriptionValid(option: FieldListOption): boolean {
   return String(option?.description ?? '').trim().length > 0;

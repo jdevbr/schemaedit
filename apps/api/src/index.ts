@@ -4,7 +4,7 @@ import { MongoClient, type Db, type Document } from 'mongodb';
 import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { buildProgramForSave, isRecord, parseFieldRenames, validateDependsFromAcrossCopies, validateProgram, validateSaveGuardrails, type ProgramDocument, type SchemaField } from '@schema/shared';
+import { buildProgramForSave, isRecord, parseFieldRenames, validateDependsFromAcrossCopies, validateProgramSaveBlocking, type ProgramDocument, type SchemaField } from '@schema/shared';
 
 const app = express();
 const port = Number(process.env.PORT ?? 4000);
@@ -128,7 +128,7 @@ app.put('/api/programs/:code', async (req, res) => {
     const originalDoc = original as unknown as ProgramDocument;
     const confirmedRemovals = new Set(Array.isArray(schemaEditorMeta?.confirmedRemovals) ? schemaEditorMeta!.confirmedRemovals.map(String) : []);
     const renames = parseFieldRenames(schemaEditorMeta?.renames);
-    const issues = [...validateSaveGuardrails(candidate, originalDoc, confirmedRemovals, renames), ...validateProgram(candidate, originalDoc)];
+    const issues = validateProgramSaveBlocking(candidate, originalDoc, confirmedRemovals, renames);
     if (issues.length) { res.status(400).json({ errors: issues }); return; }
     const expectedChangeDate = candidate.auditory?.changeDate;
     if (expectedChangeDate !== undefined && original.auditory?.changeDate !== undefined) {

@@ -33,6 +33,8 @@ import {
   type SchemaField,
   type SimulatedValues,
   visibilityReasonLabel,
+  fieldHasRemoteList,
+  isNestedLookupDisplayLabelSibling,
 } from '@schema/shared';
 
 export type PreviewTabOption = { code: string; label: string };
@@ -251,7 +253,11 @@ function PreviewGrid({
           );
         }
         if (field.fieldtype === '918LKB') {
-          const remote = !!(field as SchemaField & { lookupQuery?: string }).lookupQuery;
+          const remote = fieldHasRemoteList(field);
+          const nested = !!pathPrefix;
+          const labelSibling = nested
+            ? fields.find((s) => s.name !== field.name && isNestedLookupDisplayLabelSibling(s))
+            : undefined;
           return wrap(
             <FormControl fullWidth required={required} disabled={disabled}>
               <InputLabel>{label}</InputLabel>
@@ -270,7 +276,16 @@ function PreviewGrid({
                   {field.name}
                 </Typography>
                 {remote && <Chip size="small" label="lookupQuery" variant="outlined" />}
+                {nested && remote && (
+                  <Chip size="small" label="persiste só id" color="default" variant="outlined" />
+                )}
               </Stack>
+              {nested && remote && (
+                <FormHelperText>
+                  Na gravação aninhada vai só o id. Para a grade do Admin Plus, o rótulo deve estar em um irmão 918TX
+                  {labelSibling ? ` (${labelSibling.name})` : ' (ex.: campaignname)'} já salvo no documento.
+                </FormHelperText>
+              )}
             </FormControl>,
           );
         }

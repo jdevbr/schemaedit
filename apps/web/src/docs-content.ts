@@ -13,7 +13,7 @@ Cada lista (listagem, formFields de ação, etc.) é independente — copiar um 
     title: 'Modos 919*',
     body: `919LE — pode editar · 919SL — só visualizar · 919NE — não mostra na tela (insert ou edit).
 
-Filhos de 918OBJ/918ARR_OBJ: o Admin ignora insertmode/editmode do filho e usa o modo do grupo pai.`,
+Filhos de 918OBJ/918ARR_OBJ: no Admin Plus, insertmode/editmode do filho valem quando gravados; omitidos, herdam o modo do grupo pai (919NE oculta o filho no grupo).`,
   },
   {
     id: 'enabled',
@@ -53,6 +53,8 @@ O back resolve alias enabled quando há um único interruptor no grupo.`,
     title: 'lookupQuery e afterLookup',
     body: `918LKB com list: [] e lookupQuery: o back executa a consulta ao abrir a ação e devolve list[] com { id, description }. A 1ª coluna do SELECT vira id, a 2ª vira rótulo.
 
+Dentro de 918OBJ ou 918ARR_OBJ o Admin grava só o id do LKB. A grade da listagem não resolve lookup no aninhado — use um par como em campaigns: campaignid (918LKB com lookupQuery) e campaignname (918TX sem lookupQuery) para persistir o nome exibido.
+
 afterLookup.filters: [ "program" ] — quando o campo program muda, o Admin recarrega este combo com filtro (loadAfterCombo). Não substitui dependsFrom (não esconde; filtra opções).
 
 Combos remotos (url, customComboCode, params) continuam editáveis via JSON no inspetor.`,
@@ -69,6 +71,7 @@ disableIfOrigins — o Admin compara a string inteira com programOriginCode (nã
     title: 'Fluxos do editor',
     body: `· Aplicar nesta lista / Aplicar nas cópias — escolha as listas (checkboxes). Por padrão copia propriedades leves (alias, modos, dependsFrom, list…). Mudança de tipo ou filhos exige substituição completa do nó.
 · Relatório após copiar — mostra listas atualizadas e ignoradas (caminho ausente, nada a propagar).
+· Arrastar na árvore — reordena irmãos no contexto aberto. Na listagem (canônica), a mesma ordem propaga para formFields das ações, sqlInstruction dos passos e abas de página (só campos que já existem em cada cópia; propriedades específicas da cópia são preservadas).
 · Alinhar com listagem — no contexto de uma ação/aba, copia a árvore canônica (mesmos names) e normaliza dependsFrom.
 · Drift listagem × cópias — relatório informativo (alias, modos, dependsFrom); não bloqueia salvar.
 · Renomear reescreve dependsFrom nesta lista (rewriteDependsFrom).

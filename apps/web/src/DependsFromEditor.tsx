@@ -21,6 +21,7 @@ import {
   preferredDependFieldRef,
   resolveDependTarget,
   validateDependsFromFieldScope,
+  fieldHasRemoteList,
   type SchemaField,
 } from '@schema/shared';
 import { FIELD_TYPES } from './domain/field-catalog';
@@ -36,6 +37,11 @@ type DepPathOption = {
 };
 
 const NOT_NULL = 'NOT NULL';
+
+/** Lista manual no schema ou combo remoto (lookupQuery / customComboCode / url). */
+function selectDependsHasListSource(field: SchemaField): boolean {
+  return (field.list?.length ?? 0) > 0 || fieldHasRemoteList(field);
+}
 
 function defaultDependsValue(fieldtype?: string): string {
   if (fieldtype === '918CKB' || fieldtype === '918BL') return 'true';
@@ -132,6 +138,7 @@ export function DependsFromEditor({ dependsFrom, contextFields, allFieldPaths, o
 
   const listOptions = dependencySource?.list ?? [];
   const hasListOptions = listOptions.length > 0;
+  const dependencyHasListSource = dependencySource ? selectDependsHasListSource(dependencySource) : false;
   const multiSelected = parseMultiValue(dependsFrom?.value);
   const isNotNullOnly = dependsFrom?.value === NOT_NULL;
   const manualValue = isNotNullOnly ? '' : dependsFrom?.value ?? '';
@@ -273,9 +280,9 @@ export function DependsFromEditor({ dependsFrom, contextFields, allFieldPaths, o
             </FormControl>
           ) : (
             <Alert severity="info">
-              Este select não tem lista nesta cópia do schema
-              {(dependencySource as SchemaField & { lookupQuery?: string }).lookupQuery ? ' (combo com lookupQuery)' : ''}.
-              Informe os ids manualmente abaixo.
+              {dependencyHasListSource
+                ? 'Este select usa combo remoto nesta cópia (lookupQuery, customComboCode ou url). As opções vêm em runtime — informe os ids manualmente abaixo.'
+                : 'Este select não tem lista manual nem combo remoto nesta cópia do schema. Informe os ids manualmente abaixo.'}
             </Alert>
           )}
           <TextField

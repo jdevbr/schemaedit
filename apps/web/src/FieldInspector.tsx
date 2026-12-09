@@ -16,6 +16,10 @@ import {
   type RemediationItem,
   type SchemaField,
   type ValidationIssue,
+  fieldHasRemoteList,
+  hasNestedLookupDisplayLabelSibling,
+  isNestedLookupDisplayLabelSibling,
+  NESTED_LKB_MISSING_LABEL_SIBLING,
 } from '@schema/shared';
 import { FieldRemediationPanel } from './FieldRemediationPanel';
 import { FieldTree } from './FieldTree';
@@ -23,6 +27,7 @@ import { FieldTree } from './FieldTree';
 type Props = {
   field: SchemaField;
   path: string;
+  siblingFields?: SchemaField[];
   contextId?: string;
   contexts?: EditorContext[];
   shapeDrift?: FieldShapeDrift[];
@@ -41,6 +46,7 @@ type Props = {
   onDeleteChild: (path: string, field: SchemaField) => void;
   onApply: (field: SchemaField, removedPaths: string[]) => void;
   onApplyCopies?: () => void;
+  onJsonDirtyChange?: (dirty: boolean) => void;
 };
 
 const container = (field: SchemaField) => ['918OBJ', '918ARR_OBJ'].includes(field.fieldtype);
@@ -48,6 +54,7 @@ const jsonExtensions = [json()];
 
 export function FieldInspector({
   field,
+  siblingFields = [],
   path,
   contextId,
   contexts = [],
@@ -67,6 +74,7 @@ export function FieldInspector({
   onDeleteChild,
   onApply,
   onApplyCopies,
+  onJsonDirtyChange,
 }: Props) {
   const editorExtensions = useMemo(() => jsonExtensions, []);
   const [text, setText] = useState(() => JSON.stringify(field, null, 2));
@@ -80,10 +88,14 @@ export function FieldInspector({
     setDirty(false);
     setJsonError('');
     setPending(null);
-  }, [path]);
+    onJsonDirtyChange?.(false);
+  }, [path, onJsonDirtyChange]);
   useEffect(() => {
     if (!dirty) setText(JSON.stringify(field, null, 2));
   }, [field, dirty]);
+  useEffect(() => {
+    onJsonDirtyChange?.(dirty);
+  }, [dirty, onJsonDirtyChange]);
   const localIssues = issues.filter((issue) => {
     if (contextId && contexts.length) {
       return issueRelatesToFieldPath(issue.path, contextId, contexts, path);
@@ -122,7 +134,7 @@ export function FieldInspector({
     </Stack>
     <Alert severity="info" variant="outlined">
       {FIELD_TYPES[field.fieldtype]?.label ?? 'Tipo desconhecido'} · <span className="mono">{field.fieldtype}</span>
-      {path.includes('.') && <><br />Este é um filho. O Admin usa o modo do grupo pai.</>}
+      {path.includes('.') && <><br />Campo filho — modos próprios valem no Admin Plus; sem insertmode/editmode gravados, herda o grupo pai.</>}
     </Alert>
     {shapeDrift.length > 0 && (
       <Alert severity="warning">
@@ -145,7 +157,9 @@ export function FieldInspector({
       <Typography variant="caption" color="text.secondary">OBRIGATÓRIO · required</Typography><Typography>{field.required ? 'Sim' : 'Não'}</Typography>
       <Typography variant="caption" color="text.secondary">ABAS · tabs</Typography><Typography>{field.tabs?.join(', ') || 'Nenhuma'}</Typography>
       <Typography variant="caption" color="text.secondary">MODOS · insertmode / editmode</Typography>
-      <Typography>{path.includes('.') ? 'Igual ao grupo pai' : `${FIELD_MODES[field.insertmode as keyof typeof FIELD_MODES] ?? field.insertmode ?? '—'} / ${FIELD_MODES[field.editmode as keyof typeof FIELD_MODES] ?? field.editmode ?? '—'}`}</Typography>
+      <Typography>
+        {`${FIELD_MODES[field.insertmode as keyof typeof FIELD_MODES] ?? field.insertmode ?? (path.includes('.') ? 'Herda do pai' : '—')} / ${FIELD_MODES[field.editmode as keyof typeof FIELD_MODES] ?? field.editmode ?? (path.includes('.') ? 'Herda do pai' : '—')}`}
+      </Typography>
       {field.dependsFrom?.field && (
         <>
           <Typography variant="caption" color="text.secondary">DEPENDE DE</Typography>
@@ -159,6 +173,24 @@ export function FieldInspector({
         </>
       )}
       {(field as SchemaField & { lookupQuery?: string }).lookupQuery && <><Typography variant="caption" color="text.secondary">LOOKUP</Typography><Typography className="mono" sx={{ fontSize: '0.75rem' }}>{(field as SchemaField & { lookupQuery?: string }).lookupQuery}</Typography></>}
+      {path.includes('.') && field.fieldtype === '918LKB' && fieldHasRemoteList(field) && (
+        <Alert severity={hasNestedLookupDisplayLabelSibling(field, siblingFields) ? 'info' : 'warning'} sx={{ mt: 1 }}>
+          {hasNestedLookupDisplayLabelSibling(field, siblingFields) ? (
+            <>
+              Este LKB grava só o id no documento. A grade usa o irmão TX:{' '}
+              <Box component="span" className="mono">
+                {siblingFields
+                  .filter((s) => s.name !== field.name && isNestedLookupDisplayLabelSibling(s))
+                  .map((s) => s.name)
+                  .join(', ')}
+              </Box>
+              .
+            </>
+          ) : (
+            NESTED_LKB_MISSING_LABEL_SIBLING
+          )}
+        </Alert>
+      )}
       {(field as SchemaField & { afterLookup?: { filters?: string[] } }).afterLookup?.filters?.length ? <><Typography variant="caption" color="text.secondary">AFTER LOOKUP</Typography><Typography className="mono">{(field as SchemaField & { afterLookup?: { filters?: string[] } }).afterLookup!.filters!.join(', ')}</Typography></> : null}
       {field.mask ? <><Typography variant="caption" color="text.secondary">MÁSCARA</Typography><Typography className="mono">{String(field.mask)}</Typography></> : null}
       {field.length != null && <><Typography variant="caption" color="text.secondary">TAMANHO</Typography><Typography>{String(field.length)}</Typography></>}
@@ -195,7 +227,7 @@ export function FieldInspector({
     <Divider />
     <Box>
       <Typography variant="subtitle2">Trecho JSON do campo</Typography>
-      <Typography variant="caption" color="text.secondary" display="block" mb={1}>Este objeto é o campo desta lista. Aplicar grava só aqui. Nome e tipo de um campo já gravado permanecem. Chaves fora do catálogo do editor, como defaultValue, continuam as do Mongo.</Typography>
+      <Typography variant="caption" color="text.secondary" display="block" mb={1}>Este objeto é o campo desta lista. Use <strong>Aplicar nesta lista</strong> antes de Salvar o programa — o Salvar ignora edições só no editor abaixo. Nome e tipo de um campo já gravado permanecem. Omitir <span className="mono">lookupQuery</span> / <span className="mono">afterLookup</span> remove o combo remoto neste nó.</Typography>
       <Box className="schema-json"><CodeMirror value={text} height="322px" theme="light" extensions={editorExtensions} basicSetup={{ lineNumbers: true, foldGutter: true, highlightActiveLine: true, bracketMatching: true }} onChange={(value) => { setText(value); setDirty(true); setJsonError(''); }} /></Box>
       {jsonError && <Alert severity="error" sx={{ mt: 1 }}>{jsonError}</Alert>}
       {lockIdentity && dirty && <Typography variant="caption" color="text.secondary" display="block" mt={.5}>Se o texto mudar name ou fieldtype, o valor já gravado é mantido.</Typography>}

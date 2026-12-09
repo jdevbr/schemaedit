@@ -3,7 +3,16 @@ import type { EditorContext } from './editor-context.js';
 import { listEditorContexts, readContextFields, writeContextFields } from './editor-context.js';
 import { readAtPath, replaceFieldAtPath } from './field-tree.js';
 import type { ProgramDocument, SchemaField, ValidationIssue } from './index.js';
+import {
+  NESTED_TX_WITH_LOOKUP_QUERY,
+  REMOTE_COMBO_PROP_KEYS,
+  stripRemoteComboPropsUnlessLkb,
+} from './nested-lookup-display.js';
 import { buildFieldPathIndex } from './visibility.js';
+
+export const REMEDIATION_LENGTH_INVALID_MSG =
+  'Tamanho máximo só é permitido em Texto, Texto calculado e Número.';
+export const REMEDIATION_DECIMALS_INVALID_MSG = 'Casas decimais só são permitidas em Número.';
 
 const ISSUE_PROPERTY_SUFFIXES = [
   'dependsFrom.field',
@@ -18,6 +27,8 @@ const ISSUE_PROPERTY_SUFFIXES = [
   'length',
   'mask',
   'tabs',
+  'lookupQuery',
+  'grid',
 ] as const;
 
 export type RemediationFixKind = 'set_property' | 'normalize_dependsFrom' | 'navigate_only';
@@ -174,6 +185,52 @@ function defaultEnabledAlias(field: SchemaField): string | undefined {
   return undefined;
 }
 
+function remediationValuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a == null && b == null) return true;
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
+}
+
+/** Valor já gravado no campo vs sugestão (compara a lista inteira, não só a opção do issue). */
+export function remediationSuggestedEqualsCurrent(
+  field: SchemaField | null,
+  property: string,
+  suggested: unknown,
+): boolean {
+  if (!field || !property) return true;
+  if (property === 'dependsFrom.field') {
+    return String(suggested ?? '') === String(field.dependsFrom?.field ?? '');
+  }
+  if (property === 'list') {
+    return remediationValuesEqual(field.list, suggested);
+  }
+  if (property === 'lookupQuery' && (suggested === null || suggested === undefined)) {
+    return !REMOTE_COMBO_PROP_KEYS.some((key) => {
+      const v = (field as Record<string, unknown>)[key];
+      return v !== undefined && v !== null && v !== '';
+    });
+  }
+  if (
+    (property === 'length' || property === 'numberOfDecimals') &&
+    (suggested === null || suggested === undefined)
+  ) {
+    return (field as Record<string, unknown>)[property] === undefined;
+  }
+  const current = readProperty(field, property);
+  return remediationValuesEqual(current, suggested);
+}
+
+function finalizeCanAutoFix(doc: ProgramDocument, item: RemediationItem): RemediationItem {
+  if (!item.canAutoFix || item.fieldPath === '' || !item.property) return item;
+  const wouldChange =
+    setFieldPropertyAtContext(doc, item.contextId, item.fieldPath, item.property, item.suggested) !== doc;
+  return wouldChange ? item : { ...item, canAutoFix: false };
+}
+
 function suggestFromList(
   doc: ProgramDocument,
   fieldPath: string,
@@ -235,7 +292,7 @@ export function buildRemediationPlan(
       const index = buildFieldPathIndex(fields);
       const preferred = persistDependsFromField(fieldPath, String(field.dependsFrom.field), index);
       if (preferred !== field.dependsFrom.field) {
-        return {
+        return finalizeCanAutoFix(doc, {
           issue,
           contextId,
           contextLabel,
@@ -250,7 +307,7 @@ export function buildRemediationPlan(
           canAutoFix: true,
           fixKind: 'normalize_dependsFrom',
           blocksSave,
-        };
+        });
       }
     }
 
@@ -261,10 +318,77 @@ export function buildRemediationPlan(
         (property === 'list' && Array.isArray(suggested) && suggested.length > 0))
     ) {
       fixKind = 'set_property';
-      canAutoFix = true;
+      const listChanges =
+        property !== 'list' ||
+        !field ||
+        !remediationSuggestedEqualsCurrent(field, 'list', suggested);
+      canAutoFix = listChanges && !remediationSuggestedEqualsCurrent(field, property, suggested);
     }
 
-    return {
+    if (
+      property === 'lookupQuery' &&
+      issue.message === NESTED_TX_WITH_LOOKUP_QUERY &&
+      field &&
+      field.fieldtype !== '918LKB'
+    ) {
+      fixKind = 'set_property';
+      return finalizeCanAutoFix(doc, {
+        issue,
+        contextId,
+        contextLabel,
+        mongoHint: ctx?.path ?? 'sqlInstruction.fields',
+        fieldPath,
+        property,
+        listOptionIndex,
+        listOptionProperty,
+        currentValue,
+        suggested: null,
+        suggestedSource: 'default',
+        canAutoFix: true,
+        fixKind: 'set_property',
+        blocksSave,
+      });
+    }
+
+    if (property === 'length' && issue.message === REMEDIATION_LENGTH_INVALID_MSG) {
+      return finalizeCanAutoFix(doc, {
+        issue,
+        contextId,
+        contextLabel,
+        mongoHint: ctx?.path ?? 'sqlInstruction.fields',
+        fieldPath,
+        property,
+        listOptionIndex,
+        listOptionProperty,
+        currentValue,
+        suggested: null,
+        suggestedSource: 'default',
+        canAutoFix: true,
+        fixKind: 'set_property',
+        blocksSave,
+      });
+    }
+
+    if (property === 'numberOfDecimals' && issue.message === REMEDIATION_DECIMALS_INVALID_MSG) {
+      return finalizeCanAutoFix(doc, {
+        issue,
+        contextId,
+        contextLabel,
+        mongoHint: ctx?.path ?? 'sqlInstruction.fields',
+        fieldPath,
+        property,
+        listOptionIndex,
+        listOptionProperty,
+        currentValue,
+        suggested: null,
+        suggestedSource: 'default',
+        canAutoFix: true,
+        fixKind: 'set_property',
+        blocksSave,
+      });
+    }
+
+    return finalizeCanAutoFix(doc, {
       issue,
       contextId,
       contextLabel,
@@ -279,7 +403,7 @@ export function buildRemediationPlan(
       canAutoFix,
       fixKind,
       blocksSave,
-    };
+    });
   });
 }
 
@@ -298,6 +422,7 @@ export function setFieldPropertyAtContext(
   const fields = readContextFields(doc, contextId);
   const field = readAtPath(fields, fieldPath);
   if (!field) return doc;
+  if (remediationSuggestedEqualsCurrent(field, property, value)) return doc;
   const next: SchemaField = { ...field };
   if (property === 'dependsFrom.field') {
     next.dependsFrom = { ...(next.dependsFrom ?? {}), field: String(value) };
@@ -307,10 +432,18 @@ export function setFieldPropertyAtContext(
     next[property] = String(value);
   } else if (property === 'list' && Array.isArray(value)) {
     next.list = structuredClone(value) as SchemaField['list'];
+  } else if (property === 'lookupQuery' && (value === null || value === undefined)) {
+    for (const key of REMOTE_COMBO_PROP_KEYS) delete (next as Record<string, unknown>)[key];
+  } else if (
+    (property === 'length' || property === 'numberOfDecimals') &&
+    (value === null || value === undefined)
+  ) {
+    delete (next as Record<string, unknown>)[property];
   } else {
     return doc;
   }
-  return writeContextFields(doc, contextId, replaceFieldAtPath(fields, fieldPath, next));
+  const cleaned = stripRemoteComboPropsUnlessLkb(next);
+  return writeContextFields(doc, contextId, replaceFieldAtPath(fields, fieldPath, cleaned));
 }
 
 export function bulkApplyRemediation(

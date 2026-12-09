@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { ProgramDocument, SchemaField } from './index.js';
+import { NESTED_TX_WITH_LOOKUP_QUERY, validateProgram } from './index.js';
 import {
+  applyRemediationItem,
   buildRemediationPlan,
   bulkApplyRemediation,
   issueRelatesToFieldPath,
   parseIssueContext,
+  REMEDIATION_DECIMALS_INVALID_MSG,
+  REMEDIATION_LENGTH_INVALID_MSG,
   remediationItemKey,
   resolveExistingFieldPath,
   setFieldPropertyAtContext,
@@ -201,7 +205,8 @@ describe('remediation', () => {
     const plan = buildRemediationPlan(doc, [
       {
         path: `${ctx.label}: segmentations.typeOfAssessment.list`,
-        message: 'Adicione ao menos uma opção ou configure lookupQuery / combo remoto.',
+        message:
+          'Sem opções na lista: adicione ao menos uma manualmente, ou configure lookupQuery / combo remoto para o backend preencher a lista quando ela estiver vazia.',
       },
     ]);
     expect(plan[0]?.canAutoFix).toBe(true);
@@ -210,6 +215,28 @@ describe('remediation', () => {
     const next = bulkApplyRemediation(doc, plan, { onlyAutoFix: false });
     const field = readAtPath(readContextFields(next, ctx.id), 'segmentations.typeOfAssessment');
     expect(field?.list).toEqual(listOpts);
+  });
+
+  it('corrige lookupQuery em 918TX aninhado via remediação', () => {
+    const doc: ProgramDocument = {
+      code: 'P',
+      sqlInstruction: {
+        tableName: 'p',
+        fields: [
+          f('campaigns', {
+            fieldtype: '918ARR_OBJ',
+            subFields: [f('campaignname', { fieldtype: '918TX', lookupQuery: 'SELECT 1' })],
+          }),
+        ],
+      },
+    };
+    const issue = validateProgram(doc).find((x) => x.message === NESTED_TX_WITH_LOOKUP_QUERY);
+    expect(issue).toBeDefined();
+    const plan = buildRemediationPlan(doc, [issue!]);
+    expect(plan[0]?.canAutoFix).toBe(true);
+    const next = applyRemediationItem(doc, plan[0]!);
+    const field = readAtPath(readContextFields(next, 'list'), 'campaigns.campaignname');
+    expect(field?.lookupQuery).toBeUndefined();
   });
 
   it('issueRelatesToFieldPath reconhece prefixo de contexto na ação', () => {
@@ -231,5 +258,141 @@ describe('remediation', () => {
     expect(issueRelatesToFieldPath(path, 'list', contexts, 'allowTargeting.enabled')).toBe(false);
     const item = buildRemediationPlan(doc, [{ path, message: 'x' }])[0];
     expect(remediationItemKey(item)).toContain(insert.id);
+  });
+
+  it('remove length inválido em campo não-texto mantendo o campo', () => {
+    const doc: ProgramDocument = {
+      code: 'P',
+      sqlInstruction: {
+        tableName: 'p',
+        fields: [f('badField', { fieldtype: '918CKB', length: 0 })],
+      },
+    };
+    const plan = buildRemediationPlan(doc, [
+      {
+        path: `Listagem: badField.length`,
+        message: REMEDIATION_LENGTH_INVALID_MSG,
+        level: 'error',
+      },
+    ]);
+    expect(plan[0]?.canAutoFix).toBe(true);
+    expect(plan[0]?.fixKind).toBe('set_property');
+    expect(plan[0]?.suggested).toBe(null);
+    const next = applyRemediationItem(doc, plan[0]!);
+    const field = readAtPath(readContextFields(next, 'list'), 'badField');
+    expect(field).toBeDefined();
+    expect(field?.fieldtype).toBe('918CKB');
+    expect(field?.length).toBeUndefined();
+  });
+
+  it('não oferece auto-fix de list quando a listagem tem a mesma lista inválida (opção)', () => {
+    const badList = [{ id: 'ok', description: '' }];
+    const doc: ProgramDocument = {
+      code: 'P',
+      sqlInstruction: {
+        tableName: 'p',
+        fields: [f('x', { fieldtype: '918LKB', list: badList })],
+      },
+      actions: [
+        {
+          type: 'INSERT',
+          labels: [{ label: 'Inserir', language: '916PT-BR' }],
+          formFields: [f('x', { fieldtype: '918LKB', list: structuredClone(badList) })],
+        },
+      ],
+    };
+    const contexts = listEditorContexts(doc);
+    const ctx = contexts.find((c) => c.kind === 'action-form')!;
+    const plan = buildRemediationPlan(doc, [
+      {
+        path: `${ctx.label}: x.list.0.description`,
+        message: 'Informe o rótulo da opção.',
+        level: 'error',
+      },
+    ]);
+    expect(plan[0]?.canAutoFix).toBe(false);
+    expect(applyRemediationItem(doc, plan[0]!)).toBe(doc);
+  });
+
+  it('auto-fix de list na opção quando a listagem traz lista diferente e válida', () => {
+    const doc: ProgramDocument = {
+      code: 'P',
+      sqlInstruction: {
+        tableName: 'p',
+        fields: [f('x', { fieldtype: '918LKB', list: [{ id: 'ok', description: 'Ok' }] })],
+      },
+      actions: [
+        {
+          type: 'INSERT',
+          labels: [{ label: 'Inserir', language: '916PT-BR' }],
+          formFields: [f('x', { fieldtype: '918LKB', list: [{ id: 'ok', description: '' }] })],
+        },
+      ],
+    };
+    const contexts = listEditorContexts(doc);
+    const ctx = contexts.find((c) => c.kind === 'action-form')!;
+    const plan = buildRemediationPlan(doc, [
+      {
+        path: `${ctx.label}: x.list.0.description`,
+        message: 'Informe o rótulo da opção.',
+        level: 'error',
+      },
+    ]);
+    expect(plan[0]?.canAutoFix).toBe(true);
+    const next = applyRemediationItem(doc, plan[0]!);
+    expect(next).not.toBe(doc);
+    expect(readAtPath(readContextFields(next, ctx.id), 'x')?.list).toEqual([
+      { id: 'ok', description: 'Ok' },
+    ]);
+  });
+
+  it('não auto-fix alias quando o valor já é o sugerido', () => {
+    const doc: ProgramDocument = {
+      code: 'P',
+      sqlInstruction: {
+        tableName: 'p',
+        fields: [f('code', { alias: 'Código' })],
+      },
+      actions: [
+        {
+          type: 'INSERT',
+          labels: [{ label: 'Inserir', language: '916PT-BR' }],
+          formFields: [f('code', { alias: 'Código' })],
+        },
+      ],
+    };
+    const contexts = listEditorContexts(doc);
+    const ctx = contexts.find((c) => c.kind === 'action-form')!;
+    const plan = buildRemediationPlan(doc, [
+      {
+        path: `${ctx.label}: code.alias`,
+        message: 'Informe um rótulo para o campo visível.',
+        level: 'warning',
+      },
+    ]);
+    expect(plan[0]?.canAutoFix).toBe(false);
+    expect(setFieldPropertyAtContext(doc, ctx.id, 'code', 'alias', 'Código')).toBe(doc);
+  });
+
+  it('remove numberOfDecimals inválido fora de Número', () => {
+    const doc: ProgramDocument = {
+      code: 'P',
+      sqlInstruction: {
+        tableName: 'p',
+        fields: [f('amt', { fieldtype: '918TX', numberOfDecimals: 2 })],
+      },
+    };
+    const plan = buildRemediationPlan(doc, [
+      {
+        path: 'Listagem: amt.numberOfDecimals',
+        message: REMEDIATION_DECIMALS_INVALID_MSG,
+        level: 'error',
+      },
+    ]);
+    expect(plan[0]?.canAutoFix).toBe(true);
+    expect(plan[0]?.suggested).toBe(null);
+    const next = applyRemediationItem(doc, plan[0]!);
+    const field = readAtPath(readContextFields(next, 'list'), 'amt');
+    expect(field?.numberOfDecimals).toBeUndefined();
   });
 });

@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Accordion,
+  AccordionDetails,
+  AccordionSummary,
   Alert,
   Box,
   Button,
+  Checkbox,
   Chip,
   Dialog,
   DialogActions,
@@ -12,6 +16,8 @@ import {
   FormControlLabel,
   List,
   ListItem,
+  ListItemButton,
+  ListItemIcon,
   ListItemText,
   Stack,
   Switch,
@@ -20,6 +26,7 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
+import ExpandMoreRounded from '@mui/icons-material/ExpandMoreRounded';
 import ToggleButton from '@mui/material/ToggleButton';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import CheckCircleOutlineRounded from '@mui/icons-material/CheckCircleOutlineRounded';
@@ -58,6 +65,205 @@ type Props = {
   onNavigate: (contextId: string, fieldPath: string, item?: RemediationItem) => void;
   onEditField: (contextId: string, fieldPath: string) => void;
 };
+
+function formatRemediationValue(value: unknown): string {
+  if (value === null) return 'null';
+  if (value === undefined) return '(vazio)';
+  return JSON.stringify(value);
+}
+
+function groupByMessage(items: RemediationItem[]): Map<string, RemediationItem[]> {
+  const map = new Map<string, RemediationItem[]>();
+  for (const item of items) {
+    const list = map.get(item.issue.message) ?? [];
+    list.push(item);
+    map.set(item.issue.message, list);
+  }
+  return map;
+}
+
+function BulkApplyDetailModal({
+  open,
+  title,
+  items,
+  onClose,
+  onConfirm,
+}: {
+  open: boolean;
+  title: string;
+  items: RemediationItem[];
+  onClose: () => void;
+  onConfirm: (selected: RemediationItem[]) => void;
+}) {
+  const [checkedKeys, setCheckedKeys] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (open) setCheckedKeys(new Set(items.map((item) => remediationItemKey(item))));
+  }, [open, items]);
+
+  const grouped = useMemo(() => groupByMessage(items), [items]);
+  const selectedCount = items.filter((item) => checkedKeys.has(remediationItemKey(item))).length;
+
+  const toggleKey = (key: string, on: boolean) => {
+    setCheckedKeys((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  };
+
+  const toggleGroup = (groupItems: RemediationItem[], on: boolean) => {
+    setCheckedKeys((prev) => {
+      const next = new Set(prev);
+      for (const item of groupItems) {
+        const key = remediationItemKey(item);
+        if (on) next.add(key);
+        else next.delete(key);
+      }
+      return next;
+    });
+  };
+
+  return (
+    <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
+      <DialogTitle>{title}</DialogTitle>
+      <DialogContent dividers>
+        <Typography variant="body2" color="text.secondary" mb={2}>
+          Revise cada alteração antes de confirmar. Propriedades inválidas serão removidas (valor{' '}
+          <span className="mono">null</span>). Campos não serão excluídos.
+        </Typography>
+        {[...grouped.entries()].map(([message, groupItems]) => {
+          const groupKeys = groupItems.map((item) => remediationItemKey(item));
+          const allOn = groupKeys.every((k) => checkedKeys.has(k));
+          const someOn = groupKeys.some((k) => checkedKeys.has(k));
+          return (
+            <Accordion key={message} defaultExpanded={grouped.size <= 3} disableGutters sx={{ mb: 1 }}>
+              <AccordionSummary expandIcon={<ExpandMoreRounded />}>
+                <Checkbox
+                  size="small"
+                  checked={allOn}
+                  indeterminate={someOn && !allOn}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(_, v) => toggleGroup(groupItems, v)}
+                />
+                <Box ml={0.5}>
+                  <Typography variant="subtitle2">{message}</Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    {groupItems.length} alteração(ões)
+                  </Typography>
+                </Box>
+              </AccordionSummary>
+              <AccordionDetails sx={{ pt: 0 }}>
+                <List dense disablePadding>
+                  {groupItems.map((item) => {
+                    const key = remediationItemKey(item);
+                    return (
+                      <ListItem key={key} disablePadding sx={{ borderBottom: '1px solid #eee' }}>
+                        <ListItemButton onClick={() => toggleKey(key, !checkedKeys.has(key))} dense>
+                          <ListItemIcon sx={{ minWidth: 36 }}>
+                            <Checkbox edge="start" size="small" checked={checkedKeys.has(key)} tabIndex={-1} disableRipple />
+                          </ListItemIcon>
+                          <ListItemText
+                            primary={
+                              <span className="mono">
+                                {item.contextLabel} · {item.fieldPath}.{item.property}
+                              </span>
+                            }
+                            secondary={
+                              <Typography variant="caption" component="span" display="block" color="text.secondary">
+                                atual: {formatRemediationValue(item.currentValue)} → novo:{' '}
+                                {item.suggested === null
+                                  ? 'null (removido)'
+                                  : formatRemediationValue(item.suggested)}
+                              </Typography>
+                            }
+                          />
+                        </ListItemButton>
+                      </ListItem>
+                    );
+                  })}
+                </List>
+              </AccordionDetails>
+            </Accordion>
+          );
+        })}
+        {!items.length && (
+          <Alert severity="info">Nenhuma sugestão automática pendente neste lote.</Alert>
+        )}
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose}>Cancelar</Button>
+        <Button
+          variant="contained"
+          disabled={selectedCount === 0}
+          onClick={() =>
+            onConfirm(items.filter((item) => checkedKeys.has(remediationItemKey(item))))
+          }
+        >
+          Aplicar {selectedCount} selecionada(s)
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
+
+function DriftDetailModal({
+  open,
+  items,
+  onClose,
+}: {
+  open: boolean;
+  items: FieldDriftItem[];
+  onClose: () => void;
+}) {
+  const grouped = useMemo(() => {
+    const map = new Map<string, FieldDriftItem[]>();
+    for (const item of items) {
+      const list = map.get(item.contextLabel) ?? [];
+      list.push(item);
+      map.set(item.contextLabel, list);
+    }
+    return map;
+  }, [items]);
+
+  return (
+    <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
+      <DialogTitle>Diferenças listagem × cópia</DialogTitle>
+      <DialogContent dividers>
+        <Alert severity="info" sx={{ mb: 2 }}>
+          Somente leitura. Corrigir drift campo a campo no editor ou use “Alinhar com listagem” no contexto
+          desejado (substitui a árvore inteira da cópia).
+        </Alert>
+        {[...grouped.entries()].map(([contextLabel, groupItems]) => (
+          <Accordion key={contextLabel} defaultExpanded={grouped.size <= 4} disableGutters sx={{ mb: 1 }}>
+            <AccordionSummary expandIcon={<ExpandMoreRounded />}>
+              <Typography variant="subtitle2">
+                {contextLabel} <Chip size="small" label={groupItems.length} sx={{ ml: 1 }} />
+              </Typography>
+            </AccordionSummary>
+            <AccordionDetails sx={{ pt: 0 }}>
+              <List dense disablePadding>
+                {groupItems.map((item, i) => (
+                  <ListItem key={`${item.path}-${i}`} sx={{ borderBottom: '1px solid #eee', py: 1 }}>
+                    <ListItemText
+                      primary={<span className="mono">{item.path}</span>}
+                      secondary={item.message}
+                    />
+                  </ListItem>
+                ))}
+              </List>
+            </AccordionDetails>
+          </Accordion>
+        ))}
+        {!items.length && <Alert severity="success">Nenhuma diferença detectada.</Alert>}
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose}>Fechar</Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
 
 function groupByContext<T extends { contextLabel: string }>(items: T[]): Map<string, T[]> {
   const map = new Map<string, T[]>();
@@ -169,6 +375,12 @@ function RemediationRow({
                 ? ` · sugestão (${item.suggestedSource ?? '?'}): ${JSON.stringify(item.suggested)}`
                 : ''}
             </Typography>
+            {!item.canAutoFix &&
+              (item.suggested !== undefined || item.listOptionIndex !== undefined) && (
+                <Typography variant="caption" color="text.secondary" component="span" display="block">
+                  Esta sugestão não resolve este ponto aqui; edite o combo ou ajuste manualmente.
+                </Typography>
+              )}
           </>
         }
       />
@@ -183,7 +395,7 @@ function RemediationRow({
             {item.listOptionIndex !== undefined ? 'Editar combo' : 'Editar'}
           </Button>
         )}
-        {item.canAutoFix && onApply && (!applied || resolved === false) && (
+        {item.canAutoFix && onApply && (
           <Button size="small" variant="contained" onClick={onApply}>
             Aplicar sugestão
           </Button>
@@ -211,7 +423,8 @@ export function ValidationRemediationsDrawer({
   const [filter, setFilter] = useState('');
   const [autoFixOnly, setAutoFixOnly] = useState(false);
   const [severityScope, setSeverityScope] = useState<RemediationSeverityScope>('all');
-  const [bulkOpen, setBulkOpen] = useState<{ contextId: string; label: string; count: number } | null>(null);
+  const [bulkModal, setBulkModal] = useState<{ title: string; items: RemediationItem[] } | null>(null);
+  const [driftModalOpen, setDriftModalOpen] = useState(false);
 
   const plan = useMemo(() => buildRemediationPlan(draft, issues), [draft, issues]);
   const blockingCount = useMemo(() => plan.filter((i) => i.blocksSave).length, [plan]);
@@ -275,20 +488,22 @@ export function ValidationRemediationsDrawer({
     onApplyItem(item);
   };
 
-  const confirmBulk = () => {
-    if (!bulkOpen) return;
-    const items = plan.filter(
-      (x) =>
-        x.contextId === bulkOpen.contextId &&
-        x.canAutoFix &&
-        !appliedByKey.has(remediationItemKey(x)),
-    );
-    if (onApplyMany) onApplyMany(items);
+  const pendingAutoFix = (items: RemediationItem[]) =>
+    items.filter((x) => x.canAutoFix && !appliedByKey.has(remediationItemKey(x)));
+
+  const blockingAutoFixPending = useMemo(
+    () => plan.filter((x) => x.blocksSave && x.canAutoFix && !appliedByKey.has(remediationItemKey(x))),
+    [plan, appliedByKey],
+  );
+
+  const applyBulkSelection = (selected: RemediationItem[]) => {
+    if (!selected.length) return;
+    if (onApplyMany) onApplyMany(selected);
     else {
-      onApplyDoc(bulkApplyRemediation(draft, items, { onlyAutoFix: false }));
-      for (const item of items) onApplyItem(item);
+      onApplyDoc(bulkApplyRemediation(draft, selected, { onlyAutoFix: false }));
+      for (const item of selected) onApplyItem(item);
     }
-    setBulkOpen(null);
+    setBulkModal(null);
   };
 
   const exportJson = () => {
@@ -309,6 +524,15 @@ export function ValidationRemediationsDrawer({
       })),
       summary: { blocking: blockingCount, warnings: warningCount, total: plan.length },
       applied: appliedRecords,
+      plannedPatches: plan
+        .filter((item) => item.canAutoFix)
+        .map((item) => ({
+          context: item.contextId,
+          fieldPath: item.fieldPath,
+          property: item.property,
+          from: item.currentValue,
+          to: item.suggested,
+        })),
       drift,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
@@ -388,6 +612,22 @@ export function ValidationRemediationsDrawer({
                   label="Só com sugestão"
                 />
               </Stack>
+              {blockingAutoFixPending.length > 0 && (
+                <Button
+                  variant="contained"
+                  color="error"
+                  size="small"
+                  sx={{ alignSelf: 'flex-start' }}
+                  onClick={() =>
+                    setBulkModal({
+                      title: 'Corrigir bloqueios com sugestão automática',
+                      items: blockingAutoFixPending,
+                    })
+                  }
+                >
+                  Corrigir {blockingAutoFixPending.length} bloqueio(s) automático(s) (todos os contextos)
+                </Button>
+              )}
               {[...grouped.entries()].map(([label, items]) => {
                 const ctx = items[0];
                 const autoCount = items.filter((x) => x.canAutoFix && !appliedByKey.has(remediationItemKey(x))).length;
@@ -405,11 +645,16 @@ export function ValidationRemediationsDrawer({
                         )}
                       </Typography>
                       <Stack direction="row" gap={1} flexWrap="wrap">
-                        {ctx && ctx.contextId !== 'list' && autoCount > 0 && (
+                        {autoCount > 0 && (
                           <Button
                             size="small"
                             variant="outlined"
-                            onClick={() => setBulkOpen({ contextId: ctx.contextId, label, count: autoCount })}
+                            onClick={() =>
+                              setBulkModal({
+                                title: `Sugestões em ${label}`,
+                                items: pendingAutoFix(items),
+                              })
+                            }
                           >
                             Aplicar {autoCount} sugestão(ões) neste contexto
                           </Button>
@@ -483,7 +728,16 @@ export function ValidationRemediationsDrawer({
           )}
           {tab === 2 && (
             <Stack spacing={1}>
-              <Alert severity="info">Drift não bloqueia o save; use para comparar listagem × cópia.</Alert>
+              <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1}>
+                <Alert severity="info" sx={{ flex: 1 }}>
+                  Drift não bloqueia o save; use para comparar listagem × cópia.
+                </Alert>
+                {drift.length > 0 && (
+                  <Button size="small" variant="outlined" onClick={() => setDriftModalOpen(true)}>
+                    Ver detalhes ({drift.length})
+                  </Button>
+                )}
+              </Stack>
               {drift.slice(0, 100).map((item: FieldDriftItem, i) => (
                 <Typography key={`${item.contextLabel}-${item.path}-${i}`} variant="body2">
                   <span className="mono">
@@ -499,24 +753,14 @@ export function ValidationRemediationsDrawer({
           )}
         </Box>
       </Drawer>
-      <Dialog open={!!bulkOpen} onClose={() => setBulkOpen(null)}>
-        <DialogTitle>Aplicar sugestões em massa?</DialogTitle>
-        <DialogContent>
-          <Typography variant="body2" mb={1}>
-            Contexto: <strong>{bulkOpen?.label}</strong>
-          </Typography>
-          <Typography variant="body2">
-            Serão aplicadas <strong>{bulkOpen?.count}</strong> alterações com sugestão automática (alias/modos/dependsFrom
-            normalizado). Cada item será marcado como aplicado na sessão.
-          </Typography>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setBulkOpen(null)}>Cancelar</Button>
-          <Button variant="contained" onClick={confirmBulk}>
-            Confirmar
-          </Button>
-        </DialogActions>
-      </Dialog>
+      <BulkApplyDetailModal
+        open={!!bulkModal}
+        title={bulkModal?.title ?? ''}
+        items={bulkModal?.items ?? []}
+        onClose={() => setBulkModal(null)}
+        onConfirm={applyBulkSelection}
+      />
+      <DriftDetailModal open={driftModalOpen} items={drift} onClose={() => setDriftModalOpen(false)} />
     </>
   );
 }
