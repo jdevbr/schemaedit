@@ -76,12 +76,9 @@ import {
   NESTED_TX_WITH_LOOKUP_QUERY,
 } from '@schema/shared';
 
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`/api${path}`, { ...init, headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) } });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw Object.assign(new Error(data.error ?? 'A solicitação não foi concluída.'), { issues: data.errors as ValidationIssue[] | undefined });
-  return data as T;
-}
+import { api, pageError } from './api';
+import { ConnectionPage } from './ConnectionPage';
+import { Shell } from './Shell';
 const clone = <T,>(value: T): T => structuredClone(value);
 const labelFor = (program: ProgramDocument) => program.labels?.find((x) => x.language === '916PT-BR')?.label ?? program.labels?.[0]?.label ?? program.code;
 const allFields = (fields: SchemaField[] = [], prefix = ''): Array<{ field: SchemaField; path: string }> => fields.flatMap((field) => {
@@ -100,33 +97,8 @@ function removeField(doc: ProgramDocument, contextId: string, path: string): Pro
 function moveField(doc: ProgramDocument, contextId: string, fromPath: string, toPath: string): ProgramDocument {
   return moveFieldInDocument(doc, contextId, fromPath, toPath);
 }
-function pageError(error: unknown) { return error instanceof Error ? error.message : 'Ocorreu um erro inesperado.'; }
-
 function TogglePreviewMode({ mode, onChange }: { mode: 'insert' | 'edit'; onChange: (mode: 'insert' | 'edit') => void }) {
   return <Stack direction="row" spacing={0.5}><Button size="small" variant={mode === 'insert' ? 'contained' : 'outlined'} onClick={() => onChange('insert')}>Inclusão</Button><Button size="small" variant={mode === 'edit' ? 'contained' : 'outlined'} onClick={() => onChange('edit')}>Edição</Button></Stack>;
-}
-
-function Shell({ children }: { children: React.ReactNode }) {
-  const connection = useConnectionStore((s) => s.connection);
-  return <Box minHeight="100vh" bgcolor="background.default"><AppBar position="sticky" elevation={0} color="inherit" className="topbar"><Toolbar className="toolbar"><Link component={RouterLink} to={connection?.ok ? '/programas' : '/conexao'} underline="none" color="inherit" className="brand"><Box className="brand-mark"><span /><span /><span /></Box><Box><Typography fontWeight={760} lineHeight={1.1}>Schema <Box component="span" color="primary.main">/</Box> Editor</Typography><Typography variant="caption" color="text.secondary">ADMIN PLUS · CONFIGURAÇÃO VISUAL</Typography></Box></Link><Box flex={1} /><Chip size="small" icon={<SettingsEthernetRounded />} label={connection?.ok ? `${connection.database} · ${connection.host}` : 'MongoDB não conectado'} variant="outlined" className="connection-chip" /></Toolbar></AppBar>{children}</Box>;
-}
-function ConnectionPage() {
-  const { connection, setConnection, tested, testPrograms, setTest, clearTest } = useConnectionStore();
-  const navigate = useNavigate(); const [uri, setUri] = useState(''); const [database, setDatabase] = useState(''); const [collection, setCollection] = useState('programs'); const [operator, setOperator] = useState('Schema Editor'); const [showInput, setShowInput] = useState(true); const [loading, setLoading] = useState(false); const [message, setMessage] = useState(''); const [error, setError] = useState('');
-  useEffect(() => { api<{ ok: boolean; database: string; collection: string; host: string; operator: string }>('/connection').then((state) => { setConnection(state); setDatabase(state.database); setCollection(state.collection || 'programs'); setOperator(state.operator || 'Schema Editor'); setShowInput(!state.ok); }).catch(() => undefined); }, [setConnection]);
-  const test = async () => { setLoading(true); setError(''); setMessage(''); clearTest(); try { const result = showInput ? await api<{ ok: boolean; programs: number }>('/connection/test', { method: 'POST', body: JSON.stringify({ uri, database, collection }) }) : await api<{ ok: boolean; programs: number }>('/connection/test-saved', { method: 'POST' }); setTest(result.programs); setMessage(`Conexão válida · ${result.programs} programa(s) encontrado(s).`); } catch (e) { setError(pageError(e)); } finally { setLoading(false); } };
-  const save = async () => { setLoading(true); setError(''); try { const result = await api<{ ok: boolean; database: string; collection: string; host: string; operator: string }>('/connection', { method: 'PUT', body: JSON.stringify({ uri, database, collection, operator }) }); setConnection(result); setShowInput(false); setUri(''); setMessage('Connection string salva com segurança.'); } catch (e) { setError(pageError(e)); } finally { setLoading(false); } };
-  const enter = () => navigate('/programas');
-  return <Shell><Box className="connection-page"><Box className="eyebrow"><span className="eyebrow-dot" /> CONFIGURAÇÃO INICIAL</Box><Typography variant="h4" mt={1.5}>Conecte seu banco de dados</Typography><Typography color="text.secondary" maxWidth={640} mt={1}>Informe a string de conexão do MongoDB. Ela fica guardada somente no servidor e não é enviada de volta para esta tela.</Typography><Paper className="connection-card" elevation={0}><Stack direction="row" spacing={2} alignItems="center" mb={3}><Avatar className="connection-avatar"><SettingsEthernetRounded /></Avatar><Box><Typography variant="h6">Conexão MongoDB</Typography><Typography variant="body2" color="text.secondary">Credenciais protegidas · conexão apenas pelo servidor</Typography></Box></Stack>
-    {connection?.ok && !showInput && <Alert severity="success" icon={<CheckCircleOutlineRounded />} sx={{ mb: 2 }}><strong>{connection.database}</strong> em <code>{connection.host}</code> · collection <code>{connection.collection}</code><Button size="small" sx={{ ml: 1 }} onClick={() => { setShowInput(true); setUri(''); clearTest(); }}>Trocar string</Button></Alert>}
-    <Stack spacing={2}>
-      {showInput && <TextField fullWidth label="String de conexão MongoDB" type="password" value={uri} onChange={(e) => { setUri(e.target.value); clearTest(); }} placeholder="mongodb://localhost:27017 ou mongodb+srv://…" autoComplete="new-password" helperText="A senha será mascarada e não será exibida após salvar." />}
-      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}><TextField fullWidth label="Database" value={database} onChange={(e) => { setDatabase(e.target.value); clearTest(); }} placeholder="nome_do_database" /><TextField fullWidth label="Collection" value={collection} onChange={(e) => { setCollection(e.target.value); clearTest(); }} /></Stack>
-      <TextField fullWidth label="Operador de alteração" value={operator} onChange={(e) => setOperator(e.target.value)} helperText="Registrado no histórico de alterações do documento." />
-      {error && <Alert severity="error">{error}</Alert>}{message && <Alert severity="success">{message}</Alert>}
-      {tested && <Alert severity="info">Teste concluído: {testPrograms ?? 0} documentos encontrados.</Alert>}
-      <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" gap={1.5} pt={1}><Button variant="outlined" onClick={test} disabled={loading || (showInput ? (!uri || !database || !collection) : !connection?.ok)}>{loading ? <CircularProgress size={18} /> : showInput ? 'Testar conexão' : 'Testar conexão salva'}</Button><Stack direction="row" gap={1.25}><Button variant="outlined" onClick={save} disabled={loading || !showInput || !uri || !database || !collection}>Salvar</Button><Button variant="contained" endIcon={<ArrowForwardRounded />} onClick={enter} disabled={loading || (showInput ? !tested : !tested)}>{connection?.ok && !showInput ? 'Entrar' : 'Entrar'}</Button></Stack></Stack>
-    </Stack></Paper><Box className="connection-footnote"><CheckCircleOutlineRounded fontSize="small" /><Typography variant="caption">O arquivo de conexão é local ao servidor e está excluído do Git.</Typography></Box></Box></Shell>;
 }
 
 type ProgramSummary = { code: string; label: string };

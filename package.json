@@ -3,7 +3,7 @@
   "private": true,
   "packageManager": "pnpm@10.18.0",
   "scripts": {
-    "dev": "concurrently -k -n API,WEB -c cyan,green \"PORT=4000 pnpm --filter @schema/api dev\" \"pnpm --filter @schema/web dev -- --host 0.0.0.0\"",
+    "dev": "concurrently -k -n API,WEB -c cyan,green \"WEB_ORIGIN=http://localhost:60207 PORT=4000 pnpm --filter @schema/api dev\" \"WEB_PORT=60207 pnpm --filter @schema/web dev -- --host 0.0.0.0\"",
     "dev:web": "pnpm --filter @schema/web dev -- --host 0.0.0.0",
     "dev:api": "pnpm --filter @schema/api dev",
     "build": "pnpm -r build",

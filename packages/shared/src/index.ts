@@ -833,3 +833,12 @@ export {
   stripRemoteComboPropsUnlessLkb,
   validateNestedLookupDisplayField,
 } from './nested-lookup-display.js';
+
+export {
+  buildMongoUri,
+  defaultMongoConnectionParams,
+  mongoParamsReady,
+  resolveMongoUri,
+  validMongoUri,
+} from './mongo-uri.js';
+export type { MongoConnectionParams, MongoProtocol } from './mongo-uri.js';

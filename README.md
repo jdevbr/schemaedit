@@ -17,11 +17,11 @@ pnpm dev:api
 pnpm dev:web
 ```
 
-A API escuta em `http://localhost:4000`; Vite atende `http://localhost:5173` e encaminha `/api` para a API. `pnpm dev` inicia ambos. Comandos de qualidade: `pnpm check`, `pnpm test` e `pnpm build`.
+A API escuta em `http://localhost:4000`; Vite atende `http://localhost:60207` e encaminha `/api` para a API. `pnpm dev` inicia ambos. Comandos de qualidade: `pnpm check`, `pnpm test` e `pnpm build`.
 
 ## Conexão MongoDB
 
-Acesse `/conexao`, informe a URI completa (`mongodb://...` ou `mongodb+srv://...`), o database e a collection (padrão `programs`). Teste a conexão, salve e então entre. A URI persistida não volta para a interface: use “Trocar string” para substituí-la. O arquivo local de configuração é ignorado pelo Git. Não use credenciais em logs ou no frontend.
+Acesse `http://localhost:60207/conexao`. Use parâmetros do cluster ou a URI completa, informe database e collection (padrão `programs`). Teste, salve localmente (`apps/api/.connection.json`) e entre. A senha não é devolvida pela API. O arquivo de configuração é ignorado pelo Git.
 
 ## Escopo do editor e limites de gravação
 
