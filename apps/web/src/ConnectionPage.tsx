@@ -52,7 +52,7 @@ export function ConnectionPage() {
   const [inputMode, setInputMode] = useState<ConnectionInputMode>('params');
   const [uri, setUri] = useState('');
   const [params, setParams] = useState<MongoConnectionParams>(localDevMongoDefaults);
-  const [database, setDatabase] = useState('business');
+  const [database, setDatabase] = useState('productivity_tool');
   const [collection, setCollection] = useState('programs');
   const [operator, setOperator] = useState('Schema Editor');
   const [loading, setLoading] = useState(false);
@@ -203,15 +203,16 @@ export function ConnectionPage() {
               <TextField
                 fullWidth
                 label="String de conexão MongoDB"
-                type="password"
                 value={uri}
                 onChange={(e) => {
                   setUri(e.target.value);
                   clearTest();
                 }}
                 placeholder="mongodb://admin:admin@localhost:27017/?authSource=admin"
-                autoComplete="new-password"
-                helperText="Database e collection são definidos nos campos abaixo."
+                autoComplete="off"
+                spellCheck={false}
+                helperText="Database e collection são definidos nos campos abaixo. O texto é enviado exatamente como digitado."
+                sx={{ '& input': { fontFamily: 'ui-monospace, monospace', fontSize: '0.875rem' } }}
               />
             ) : (
               <Stack spacing={2}>
@@ -300,7 +301,7 @@ export function ConnectionPage() {
                   setDatabase(e.target.value);
                   clearTest();
                 }}
-                placeholder="business"
+                placeholder="productivity_tool"
               />
               <TextField
                 fullWidth
