@@ -2,14 +2,21 @@ import type { ProgramDocument, SchemaField } from './index.js';
 import { normalizeDependsFromSubtree, persistDependsFromField } from './depends-from-scope.js';
 import { listEditorContexts, readContextFields, writeContextFields } from './editor-context.js';
 import { changedFieldKeys, listContextsWithField } from './editor-context.js';
-import { readAtPath, replaceFieldAtPath } from './field-tree.js';
+import { appendChildAtPath, readAtPath, replaceFieldAtPath } from './field-tree.js';
+import { parentFieldPath } from './depends-from-scope.js';
 import { buildFieldPathIndex } from './visibility.js';
 import type { EditorContext } from './editor-context.js';
 import { EDITABLE_FIELD_KEYS } from './index.js';
 
 export type CopyFieldMode = 'patch' | 'replace';
 
-export type CopyFieldSkipReason = 'same_context' | 'missing_path' | 'type_mismatch' | 'no_light_keys';
+export type CopyFieldSkipReason =
+  | 'same_context'
+  | 'missing_path'
+  | 'type_mismatch'
+  | 'no_light_keys'
+  | 'parent_missing'
+  | 'install_failed';
 
 export type CopyFieldTargetResult = {
   contextId: string;
@@ -131,7 +138,10 @@ export function copyFieldToContexts(
       continue;
     }
 
-    if (mode === 'replace') {
+    const targetStructural = isStructuralFieldChange(targetField, sourceField);
+    const targetMode = mode === 'replace' || targetStructural ? 'replace' : mode;
+
+    if (targetMode === 'replace') {
       next = replaceFieldInContext(next, sourceField, fieldPath, targetId);
       applied.push({
         contextId: targetId,
@@ -216,4 +226,51 @@ export function listCopyTargetContexts(
   sourceId: string,
 ): EditorContext[] {
   return listContextsWithField(doc, fieldPath, sourceId);
+}
+
+export type FieldCopyCoverage = {
+  candidates: EditorContext[];
+  missing: EditorContext[];
+  fieldPath: string;
+  sourceContextId: string;
+};
+
+/** Listas com o caminho vs. contextos do programa onde o caminho ainda não existe. */
+export function computeFieldCopyCoverage(
+  doc: ProgramDocument,
+  fieldPath: string,
+  sourceContextId: string,
+): FieldCopyCoverage {
+  const candidates = listCopyTargetContexts(doc, fieldPath, sourceContextId);
+  const candidateIds = new Set(candidates.map((c) => c.id));
+  const missing = listEditorContexts(doc).filter((ctx) => ctx.id !== sourceContextId && !candidateIds.has(ctx.id));
+  return { candidates, missing, fieldPath, sourceContextId };
+}
+
+export type EnsureFieldPathResult =
+  | { ok: true; doc: ProgramDocument }
+  | { ok: false; doc: ProgramDocument; reason: 'source_missing' | 'parent_missing' | 'already_present' };
+
+/** Cria o nó em outro contexto copiando o trecho da origem (exige pai existente). */
+export function ensureFieldPathInContext(
+  doc: ProgramDocument,
+  fieldPath: string,
+  sourceContextId: string,
+  targetContextId: string,
+): EnsureFieldPathResult {
+  if (sourceContextId === targetContextId) return { ok: false, doc, reason: 'already_present' };
+  const targetFields = readContextFields(doc, targetContextId);
+  if (readAtPath(targetFields, fieldPath)) return { ok: false, doc, reason: 'already_present' };
+  const sourceField = readAtPath(readContextFields(doc, sourceContextId), fieldPath);
+  if (!sourceField) return { ok: false, doc, reason: 'source_missing' };
+  const parentPath = parentFieldPath(fieldPath);
+  const parent = parentPath ? readAtPath(targetFields, parentPath) : null;
+  if (parentPath && !parent) return { ok: false, doc, reason: 'parent_missing' };
+  if (!parentPath && targetFields.some((f) => f.name === sourceField.name)) {
+    return { ok: false, doc, reason: 'already_present' };
+  }
+  const child = cloneField(sourceField);
+  const nextFields = appendChildAtPath(targetFields, parentPath || null, child);
+  const next = writeContextFields(doc, targetContextId, nextFields);
+  return { ok: true, doc: next };
 }

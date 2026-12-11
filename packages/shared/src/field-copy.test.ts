@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { ProgramDocument, SchemaField } from './index';
 import {
+  computeFieldCopyCoverage,
   copyFieldToContexts,
   detectFieldShapeDrift,
+  ensureFieldPathInContext,
   isStructuralFieldChange,
   replaceFieldOnContexts,
 } from './field-copy';
@@ -96,6 +98,63 @@ describe('replaceFieldOnContexts', () => {
     const { doc: next, report } = replaceFieldOnContexts(doc, 'list', 'shared', replacement, ['action:0:form']);
     expect(report.modeUsed).toBe('replace');
     expect(next.actions?.[0].formFields?.[0]?.fieldtype).toBe('918CALC');
+  });
+});
+
+describe('computeFieldCopyCoverage', () => {
+  it('separa contextos com e sem o caminho', () => {
+    const doc = docWithCopies();
+    const coverage = computeFieldCopyCoverage(doc, 'shared', 'list');
+    expect(coverage.candidates.map((c) => c.id).sort()).toEqual(['action:0:form', 'action:0:write:0']);
+    expect(coverage.missing).toHaveLength(0);
+  });
+
+  it('lista contextos sem o campo quando só uma cópia tem o path', () => {
+    const doc: ProgramDocument = {
+      code: 'P',
+      sqlInstruction: { fields: [tx('deep', { fieldtype: '918NR' })] },
+      actions: [
+        { formFields: [tx('deep', { fieldtype: '918NR' })] },
+        { formFields: [tx('other')] },
+      ],
+    };
+    const coverage = computeFieldCopyCoverage(doc, 'deep', 'list');
+    expect(coverage.candidates.map((c) => c.id)).toEqual(['action:0:form']);
+    expect(coverage.missing.some((c) => c.id === 'action:1:form')).toBe(true);
+  });
+});
+
+describe('ensureFieldPathInContext', () => {
+  it('adiciona campo na raiz quando o pai é a lista', () => {
+    const doc: ProgramDocument = {
+      code: 'P',
+      sqlInstruction: { fields: [tx('onlyList', { alias: 'Canon' })] },
+      actions: [{ formFields: [tx('other')] }],
+    };
+    const result = ensureFieldPathInContext(doc, 'onlyList', 'list', 'action:0:form');
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.doc.actions?.[0].formFields?.some((f) => f.name === 'onlyList')).toBe(true);
+    }
+  });
+});
+
+describe('copyFieldToContexts per-target replace', () => {
+  it('usa replace no destino com fieldtype diferente mesmo em patch', () => {
+    const doc = docWithCopies();
+    doc.sqlInstruction!.fields![0] = tx('shared', { fieldtype: '918OBJ', subFields: [tx('child')] });
+    doc.actions![0].formFields![0] = tx('shared', { fieldtype: '918TX' });
+    const source = doc.sqlInstruction!.fields![0];
+    const { doc: next, report } = copyFieldToContexts(
+      doc,
+      'list',
+      'shared',
+      source,
+      source,
+      ['action:0:form'],
+    );
+    expect(report.applied[0]?.mode).toBe('replace');
+    expect(next.actions?.[0].formFields?.[0]?.fieldtype).toBe('918OBJ');
   });
 });
 

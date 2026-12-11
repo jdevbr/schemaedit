@@ -9,18 +9,24 @@ import {
   FIELD_MODES,
   FIELD_TYPES,
   issueRelatesToFieldPath,
-  mergeFieldFromJson,
+  JSON_CLEARABLE_FIELD_KEYS,
+  isContainerFieldType,
+  mergeFieldFromJsonResult,
   type AppliedRemediationRecord,
   type EditorContext,
+  type FieldCopyCoverage,
   type FieldShapeDrift,
   type RemediationItem,
   type SchemaField,
   type ValidationIssue,
   fieldHasRemoteList,
+  fieldParityAcrossContexts,
   hasNestedLookupDisplayLabelSibling,
   isNestedLookupDisplayLabelSibling,
   NESTED_LKB_MISSING_LABEL_SIBLING,
+  type ProgramDocument,
 } from '@schema/shared';
+import { FieldCopyCoverageHint } from './FieldCopyCoverageHint';
 import { FieldRemediationPanel } from './FieldRemediationPanel';
 import { FieldTree } from './FieldTree';
 
@@ -47,6 +53,10 @@ type Props = {
   onApply: (field: SchemaField, removedPaths: string[]) => void;
   onApplyCopies?: () => void;
   onJsonDirtyChange?: (dirty: boolean) => void;
+  program?: ProgramDocument;
+  copyCoverage?: FieldCopyCoverage | null;
+  sourceContextLabel?: string;
+  onAlignContext?: (contextId: string) => void;
 };
 
 const container = (field: SchemaField) => ['918OBJ', '918ARR_OBJ'].includes(field.fieldtype);
@@ -75,12 +85,16 @@ export function FieldInspector({
   onApply,
   onApplyCopies,
   onJsonDirtyChange,
+  program,
+  copyCoverage,
+  sourceContextLabel,
+  onAlignContext,
 }: Props) {
   const editorExtensions = useMemo(() => jsonExtensions, []);
   const [text, setText] = useState(() => JSON.stringify(field, null, 2));
   const [dirty, setDirty] = useState(false);
   const [jsonError, setJsonError] = useState('');
-  const [pending, setPending] = useState<{ field: SchemaField; removedPaths: string[] } | null>(null);
+  const [pending, setPending] = useState<{ field: SchemaField; removedPaths: string[]; mode: 'patch' | 'structural' } | null>(null);
   const [branchOpen, setBranchOpen] = useState<Set<string>>(() => new Set());
   const toggleBranch = (item: string) => setBranchOpen((current) => { const next = new Set(current); if (next.has(item)) next.delete(item); else next.add(item); return next; });
   useEffect(() => {
@@ -107,17 +121,110 @@ export function FieldInspector({
   });
   const appliedKeys = appliedRemediationKeys ?? new Set<string>();
   const enabled = container(field) ? (field.subFields ?? []).filter((child) => child.name.toLowerCase().startsWith('enabled')) : [];
+  const parityRows = useMemo(
+    () => (program ? fieldParityAcrossContexts(program, path) : []),
+    [program, path],
+  );
+  const jsonMergePreview = useMemo(() => {
+    if (!dirty) {
+      return {
+        parseError: '',
+        patch: null as ReturnType<typeof mergeFieldFromJsonResult> | null,
+        structural: null as ReturnType<typeof mergeFieldFromJsonResult> | null,
+      };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return { parseError: 'JSON inválido', patch: null, structural: null };
+    }
+    const patch = mergeFieldFromJsonResult(field, parsed, { lockIdentity, mode: 'patch' });
+    const structural =
+      lockIdentity ? mergeFieldFromJsonResult(field, parsed, { lockIdentity: true, mode: 'structural' }) : null;
+    return { parseError: '', patch, structural };
+  }, [dirty, text, field, lockIdentity]);
+
+  const jsonApplyWarnings = useMemo(() => {
+    if (!dirty || jsonMergePreview.parseError) return [] as string[];
+    const warnings: string[] = [];
+    try {
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      for (const key of JSON_CLEARABLE_FIELD_KEYS) {
+        if (key in parsed && parsed[key] === null) warnings.push(`${key} será removido (null explícito).`);
+      }
+      if (
+        lockIdentity &&
+        typeof parsed.fieldtype === 'string' &&
+        parsed.fieldtype !== field.fieldtype &&
+        jsonMergePreview.patch && !jsonMergePreview.patch.ok
+      ) {
+        warnings.push(`fieldtype gravado permanece ${field.fieldtype}; o JSON pede ${parsed.fieldtype}.`);
+      }
+      if (
+        lockIdentity &&
+        typeof parsed.name === 'string' &&
+        parsed.name !== field.name
+      ) {
+        warnings.push(`name gravado permanece ${field.name}; renomear exige Editar, não este JSON.`);
+      }
+      if (
+        lockIdentity &&
+        'subFields' in parsed &&
+        !isContainerFieldType(field.fieldtype)
+      ) {
+        warnings.push('subFields no JSON não será aplicado com Aplicar nesta lista enquanto o tipo não for grupo ou lista repetível.');
+      }
+      const previewOk =
+        jsonMergePreview.structural?.ok ? jsonMergePreview.structural : jsonMergePreview.patch?.ok ? jsonMergePreview.patch : null;
+      if (previewOk?.ok && previewOk.removedChildPaths.length) {
+        warnings.push(`Campos filhos removidos: ${previewOk.removedChildPaths.map((p) => `${path}.${p}`).join(', ')}`);
+      }
+    } catch {
+      return warnings;
+    }
+    return warnings;
+  }, [dirty, text, field, lockIdentity, path, jsonMergePreview]);
+
+  const patchBlocked = !!(jsonMergePreview.patch && !jsonMergePreview.patch.ok);
+  const structuralReady = !!(
+    lockIdentity &&
+    dirty &&
+    !jsonMergePreview.parseError &&
+    jsonMergePreview.patch &&
+    !jsonMergePreview.patch.ok &&
+    jsonMergePreview.structural?.ok
+  );
+
+  const commitMerge = (result: { field: SchemaField; removedChildPaths: string[] }, mode: 'patch' | 'structural') => {
+    setJsonError('');
+    if (result.removedChildPaths.length) setPending({ field: result.field, removedPaths: result.removedChildPaths, mode });
+    else {
+      onApply(result.field, []);
+      setDirty(false);
+    }
+  };
+
   const apply = () => {
     let parsed: unknown;
     try { parsed = JSON.parse(text); } catch { setJsonError('O JSON não pôde ser lido. Confira vírgulas e chaves.'); return; }
-    try {
-      const result = mergeFieldFromJson(field, parsed, lockIdentity);
-      setJsonError('');
-      if (result.removedChildPaths.length) setPending({ field: result.field, removedPaths: result.removedChildPaths });
-      else { onApply(result.field, []); setDirty(false); }
-    } catch (error) {
-      setJsonError(error instanceof Error ? error.message : 'O trecho precisa ser um objeto.');
+    const result = mergeFieldFromJsonResult(field, parsed, { lockIdentity, mode: 'patch' });
+    if (!result.ok) {
+      setJsonError(result.message);
+      return;
     }
+    commitMerge(result, 'patch');
+  };
+
+  const applyStructural = () => {
+    let parsed: unknown;
+    try { parsed = JSON.parse(text); } catch { setJsonError('O JSON não pôde ser lido. Confira vírgulas e chaves.'); return; }
+    const result = mergeFieldFromJsonResult(field, parsed, { lockIdentity: true, mode: 'structural' });
+    if (!result.ok) {
+      setJsonError(result.message);
+      return;
+    }
+    commitMerge(result, 'structural');
   };
   return <Stack spacing={2} p={2.25}>
     <Stack direction="row" justifyContent="space-between" alignItems="start" gap={1}>
@@ -136,6 +243,18 @@ export function FieldInspector({
       {FIELD_TYPES[field.fieldtype]?.label ?? 'Tipo desconhecido'} · <span className="mono">{field.fieldtype}</span>
       {path.includes('.') && <><br />Campo filho — modos próprios valem no Admin Plus; sem insertmode/editmode gravados, herda o grupo pai.</>}
     </Alert>
+    {parityRows.length > 1 && (
+      <Alert severity="info" variant="outlined">
+        <Typography variant="subtitle2" gutterBottom>Paridade entre listas (mesmo caminho)</Typography>
+        {parityRows.map((row) => (
+          <Typography key={row.contextId} variant="body2">
+            {row.contextLabel}: <span className="mono">{row.fieldtype}</span>
+            {row.alias ? ` · ${row.alias}` : ''}
+            {row.hasLookup ? ' · lookupQuery' : ''}
+          </Typography>
+        ))}
+      </Alert>
+    )}
     {shapeDrift.length > 0 && (
       <Alert severity="warning">
         <Typography variant="subtitle2" gutterBottom>
@@ -226,13 +345,41 @@ export function FieldInspector({
     </Box>}
     <Divider />
     <Box>
+      {copyCoverage && onApplyCopies && (
+        <FieldCopyCoverageHint
+          fieldPath={copyCoverage.fieldPath}
+          candidateCount={copyCoverage.candidates.length}
+          missing={copyCoverage.missing}
+          sourceContextLabel={sourceContextLabel}
+          shapeDrift={shapeDrift}
+          onAlignContext={onAlignContext}
+        />
+      )}
       <Typography variant="subtitle2">Trecho JSON do campo</Typography>
-      <Typography variant="caption" color="text.secondary" display="block" mb={1}>Este objeto é o campo desta lista. Use <strong>Aplicar nesta lista</strong> antes de Salvar o programa — o Salvar ignora edições só no editor abaixo. Nome e tipo de um campo já gravado permanecem. Omitir <span className="mono">lookupQuery</span> / <span className="mono">afterLookup</span> remove o combo remoto neste nó.</Typography>
+      <Typography variant="caption" color="text.secondary" display="block" mb={1}>Este objeto é o campo desta lista. Use <strong>Aplicar nesta lista</strong> para propriedades (alias, dependsFrom, list…). Mudança de <span className="mono">fieldtype</span> ou <span className="mono">subFields</span> em campo já gravado exige <strong>Substituir estrutura</strong> (mesmo name). Omitir chaves preserva valores; <span className="mono">null</span> explícito limpa dependsFrom, list, lookupQuery, etc.</Typography>
       <Box className="schema-json"><CodeMirror value={text} height="322px" theme="light" extensions={editorExtensions} basicSetup={{ lineNumbers: true, foldGutter: true, highlightActiveLine: true, bracketMatching: true }} onChange={(value) => { setText(value); setDirty(true); setJsonError(''); }} /></Box>
+      {jsonApplyWarnings.length > 0 && (
+        <Alert severity="warning" sx={{ mt: 1 }}>
+          <Typography variant="subtitle2" gutterBottom>Ao aplicar este JSON</Typography>
+          {jsonApplyWarnings.map((line) => (
+            <Typography key={line} variant="body2">{line}</Typography>
+          ))}
+        </Alert>
+      )}
+      {patchBlocked && jsonMergePreview.patch && !jsonMergePreview.patch.ok && (
+        <Alert severity="error" sx={{ mt: 1 }}>{jsonMergePreview.patch.message}</Alert>
+      )}
       {jsonError && <Alert severity="error" sx={{ mt: 1 }}>{jsonError}</Alert>}
-      {lockIdentity && dirty && <Typography variant="caption" color="text.secondary" display="block" mt={.5}>Se o texto mudar name ou fieldtype, o valor já gravado é mantido.</Typography>}
       <Stack direction="row" gap={1} mt={1} flexWrap="wrap">
-        <Button variant="contained" onClick={apply} disabled={!dirty}>Aplicar nesta lista</Button>
+        <Button variant="contained" onClick={apply} disabled={!dirty || patchBlocked}>Aplicar nesta lista</Button>
+        {structuralReady && (
+          <Button variant="contained" color="warning" onClick={applyStructural}>
+            Substituir estrutura (mesmo name)
+          </Button>
+        )}
+        {lockIdentity && dirty && !structuralReady && (
+          <Button size="small" variant="text" onClick={onEdit}>Abrir edição guiada</Button>
+        )}
         {onApplyCopies && (
           <Button
             variant="outlined"
@@ -243,15 +390,24 @@ export function FieldInspector({
               }
               onApplyCopies();
             }}
+            disabled={
+              !!copyCoverage &&
+              copyCoverage.candidates.length === 0 &&
+              copyCoverage.missing.length === 0
+            }
           >
             Aplicar nas cópias deste campo
           </Button>
         )}
       </Stack>
     </Box>
-    <Dialog open={!!pending} onClose={() => setPending(null)}><DialogTitle>O JSON remove campos filhos</DialogTitle><DialogContent>
-      <Alert severity="warning" sx={{ mb: 2 }}>Estes caminhos deixam de existir neste grupo. A exclusão entra no rascunho e só vai ao Mongo no Salvar.</Alert>
+    <Dialog open={!!pending} onClose={() => setPending(null)}><DialogTitle>{pending?.mode === 'structural' ? 'Substituir estrutura do campo' : 'O JSON remove campos filhos'}</DialogTitle><DialogContent>
+      <Alert severity="warning" sx={{ mb: 2 }}>
+        {pending?.mode === 'structural'
+          ? 'O tipo e os filhos deste campo serão substituídos conforme o JSON (name permanece o mesmo). Filhos listados abaixo serão removidos do rascunho.'
+          : 'Estes caminhos deixam de existir neste grupo. A exclusão entra no rascunho e só vai ao Mongo no Salvar.'}
+      </Alert>
       {pending?.removedPaths.map((item) => <Typography key={item} className="mono" variant="body2">{path}.{item}</Typography>)}
-    </DialogContent><DialogActions><Button onClick={() => setPending(null)}>Cancelar</Button><Button color="error" variant="contained" onClick={() => { if (!pending) return; onApply(pending.field, pending.removedPaths); setPending(null); setDirty(false); }}>Excluir e aplicar</Button></DialogActions></Dialog>
+    </DialogContent><DialogActions><Button onClick={() => setPending(null)}>Cancelar</Button><Button color="error" variant="contained" onClick={() => { if (!pending) return; onApply(pending.field, pending.removedPaths); setPending(null); setDirty(false); }}>Confirmar e aplicar</Button></DialogActions></Dialog>
   </Stack>;
 }

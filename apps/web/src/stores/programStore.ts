@@ -19,6 +19,7 @@ type Store = {
   discardDraftForCode: (code: string) => void;
   saved: (program: ProgramDocument) => void;
   confirmRemoval: (path: string, descendantPaths?: string[]) => void;
+  confirmRemovals: (keys: string[]) => void;
   confirmRenames: (entries: FieldRename[]) => void;
   clearStaleNotice: () => void;
 };
@@ -134,6 +135,11 @@ export const useProgramStore = create<Store>((set, get) => ({
     const next = new Set(state.confirmedRemovals);
     next.add(path);
     for (const child of descendantPaths) next.add(child);
+    return { confirmedRemovals: next };
+  }),
+  confirmRemovals: (keys) => set((state) => {
+    const next = new Set(state.confirmedRemovals);
+    for (const key of keys) next.add(key);
     return { confirmedRemovals: next };
   }),
   confirmRenames: (entries) => set((state) => {

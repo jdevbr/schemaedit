@@ -35,7 +35,6 @@ import InfoOutlined from '@mui/icons-material/InfoOutlined';
 import DownloadRounded from '@mui/icons-material/DownloadRounded';
 import OpenInNewRounded from '@mui/icons-material/OpenInNewRounded';
 import {
-  alignContextFieldsFromList,
   buildRemediationPlan,
   bulkApplyRemediation,
   detectProgramFieldDrift,
@@ -60,6 +59,7 @@ type Props = {
   contexts: EditorContext[];
   appliedRecords: AppliedRemediationRecord[];
   onApplyDoc: (next: ProgramDocument) => void;
+  onAlignContext?: (contextId: string) => void;
   onApplyItem: (item: RemediationItem) => void;
   onApplyMany?: (items: RemediationItem[]) => void;
   onNavigate: (contextId: string, fieldPath: string, item?: RemediationItem) => void;
@@ -414,6 +414,7 @@ export function ValidationRemediationsDrawer({
   contexts,
   appliedRecords,
   onApplyDoc,
+  onAlignContext,
   onApplyItem,
   onApplyMany,
   onNavigate,
@@ -660,7 +661,11 @@ export function ValidationRemediationsDrawer({
                           </Button>
                         )}
                         {ctx && ctx.contextId !== 'list' && (
-                          <Button size="small" onClick={() => onApplyDoc(alignContextFieldsFromList(draft, ctx.contextId))}>
+                          <Button
+                            size="small"
+                            onClick={() => onAlignContext?.(ctx.contextId)}
+                            disabled={!onAlignContext}
+                          >
                             Alinhar com listagem
                           </Button>
                         )}

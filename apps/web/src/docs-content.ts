@@ -72,8 +72,13 @@ disableIfOrigins — o Admin compara a string inteira com programOriginCode (nã
     body: `· Aplicar nesta lista / Aplicar nas cópias — escolha as listas (checkboxes). Por padrão copia propriedades leves (alias, modos, dependsFrom, list…). Mudança de tipo ou filhos exige substituição completa do nó.
 · Relatório após copiar — mostra listas atualizadas e ignoradas (caminho ausente, nada a propagar).
 · Arrastar na árvore — reordena irmãos no contexto aberto. Na listagem (canônica), a mesma ordem propaga para formFields das ações, sqlInstruction dos passos e abas de página (só campos que já existem em cada cópia; propriedades específicas da cópia são preservadas).
-· Alinhar com listagem — no contexto de uma ação/aba, copia a árvore canônica (mesmos names) e normaliza dependsFrom.
-· Drift listagem × cópias — relatório informativo (alias, modos, dependsFrom); não bloqueia salvar.
+· Alinhar com listagem — atualiza só campos com o mesmo name na listagem e no contexto aberto; remove os que existem só na cópia; não adiciona campos novos da listagem. Diálogo de confirmação lista remoções. Passos SQL usam perfil de gravação.
+· Trecho JSON — omitir uma chave preserva o valor gravado; use null explícito para limpar dependsFrom, list, lookupQuery, etc.
+· Drift listagem × cópias — relatório informativo (alias, modos, dependsFrom, fieldtype, lookupQuery, tabs); não bloqueia salvar.
+· Sincronizar ações — propaga names da listagem para formFields e SQL (DELETE restrito).
+· Modo estrito — avisos de cópia passam a bloquear o Salvar.
+· Reordenar na listagem — pode remover campos só nas cópias; confirme no diálogo.
+· Salvar — revisão de impacto quando lookup/depends/list/tipo mudam.
 · Renomear reescreve dependsFrom nesta lista (rewriteDependsFrom).
 · Validação: listagem rigorosa; ações/abas relaxam alias/modos só na raiz (legado).
 · Prévia da aba — drawer largo, abas da ação, simulador agrupado (name + caminho), origem programOriginCode, campos ocultos em fantasma; combos remotos só mock. Valide no Admin Plus quando necessário.`,

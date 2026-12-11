@@ -1,19 +1,27 @@
-import { listOptionIdValid } from '@schema/shared';
+import {
+  fieldLkbRbListSourceHint,
+  fieldLkbRbListSourceOk,
+  listOptionIdValid,
+  manualListDuplicateIds,
+  manualListOptionsValid,
+  type ManualListOption,
+} from '@schema/shared';
 
-export type FieldListOption = { id: unknown; description?: string | null };
+export type FieldListOption = ManualListOption;
 
-export { listOptionIdValid };
+export {
+  fieldLkbRbListSourceHint,
+  fieldLkbRbListSourceOk,
+  listOptionIdValid,
+  manualListDuplicateIds,
+  manualListOptionsValid,
+};
 
 export function listOptionDescriptionValid(option: FieldListOption): boolean {
   return String(option?.description ?? '').trim().length > 0;
 }
 
-/** Valida opções locais de 918LKB/918RB (ids únicos + rótulos). */
+/** @deprecated use manualListOptionsValid */
 export function fieldListOptionsValid(list: FieldListOption[] | null | undefined): boolean {
-  if (!list?.length) return false;
-  const ids = list.map((x) => String(x.id));
-  return (
-    list.every((x) => listOptionIdValid(x.id) && listOptionDescriptionValid(x)) &&
-    new Set(ids).size === ids.length
-  );
+  return manualListOptionsValid(list);
 }

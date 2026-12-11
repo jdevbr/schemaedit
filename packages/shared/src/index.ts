@@ -19,7 +19,16 @@ export type ProgramDocument = Record<string, any> & {
   sqlInstruction?: Record<string, any> & { fields?: SchemaField[]; tabs?: Array<{ code: string; labels?: Array<{ label?: string; language?: string }> }>; tableName?: string; tableJoins?: unknown[] };
   actions?: Array<Record<string, any> & { type?: string; formFields?: SchemaField[] }>;
 };
-export { listOptionIdValid, LIST_OPTION_ID_PATTERN } from './list-option.js';
+export {
+  fieldLkbRbListSourceHint,
+  fieldLkbRbListSourceOk,
+  listOptionIdValid,
+  LIST_OPTION_ID_PATTERN,
+  manualListDuplicateIds,
+  manualListOptionsValid,
+  type LkbRbListFieldLike,
+  type ManualListOption,
+} from './list-option.js';
 export type { ValidationIssueLevel } from './validation-levels.js';
 import { isBlockingValidationIssue, type ValidationIssueLevel } from './validation-levels.js';
 export type ValidationIssue = { path: string; message: string; level?: ValidationIssueLevel };
@@ -125,18 +134,47 @@ function mergeActionLists(original: ProgramDocument['actions'] = [], candidate: 
   return (original ?? []).map((action, index) => {
     const prior = action as Record<string, unknown>;
     const next = (candidate?.[index] ?? {}) as Record<string, unknown>;
-    const shell: Record<string, unknown> = { ...prior };
+    let shell: Record<string, unknown> = { ...prior };
+    const priorLabels = Array.isArray(prior.labels) ? prior.labels as ProgramLabel[] : [];
+    const nextLabels = Array.isArray(next.labels) ? next.labels as ProgramLabel[] : undefined;
+    if (nextLabels) shell.labels = mergeLabelsByLanguage(priorLabels, nextLabels);
+    const priorTabs = Array.isArray(prior.tabs) ? prior.tabs as TabDeclaration[] : [];
+    const nextTabs = Array.isArray(next.tabs) ? next.tabs as TabDeclaration[] : undefined;
+    if (nextTabs) shell.tabs = mergeTabsByCode(priorTabs, nextTabs);
+    if ('customHandler' in next) shell.customHandler = next.customHandler;
+    for (const shellKey of ['preValidations', 'fieldGroups', 'payload'] as const) {
+      if (shellKey in next) shell[shellKey] = next[shellKey];
+    }
     const priorFields = Array.isArray(prior.formFields) ? prior.formFields as SchemaField[] : undefined;
     const nextFields = Array.isArray(next.formFields) ? next.formFields as SchemaField[] : priorFields;
     if (priorFields || nextFields) shell.formFields = mergeFieldsByName(priorFields ?? [], nextFields ?? [], renames, `action:${index}:form`);
     if (Array.isArray(prior.actions)) {
       shell.actions = (prior.actions as Record<string, unknown>[]).map((step, stepIndex) => {
-        const sql = step.sqlInstruction as { fields?: SchemaField[] } | undefined;
-        if (!sql || !Array.isArray(sql.fields)) return step;
         const candidateStep = (Array.isArray(next.actions) ? next.actions[stepIndex] : undefined) as Record<string, unknown> | undefined;
-        const candidateSql = candidateStep?.sqlInstruction as { fields?: SchemaField[] } | undefined;
-        const candidateList = Array.isArray(candidateSql?.fields) ? candidateSql.fields : sql.fields;
-        return { ...step, sqlInstruction: { ...sql, fields: mergeFieldsByName(sql.fields, candidateList ?? [], renames, `action:${index}:write:${stepIndex}`) } };
+        const mergedStep: Record<string, unknown> = { ...step };
+        if (candidateStep) {
+          for (const [key, value] of Object.entries(candidateStep)) {
+            if (key !== 'sqlInstruction') mergedStep[key] = value;
+          }
+        }
+        const priorSql = step.sqlInstruction as Record<string, unknown> | undefined;
+        const candidateSql = candidateStep?.sqlInstruction as { fields?: SchemaField[] } & Record<string, unknown> | undefined;
+        const priorSqlFields = (priorSql?.fields as SchemaField[] | undefined);
+        const candidateList = Array.isArray(candidateSql?.fields) ? candidateSql.fields : priorSqlFields;
+        const sqlBase = { ...(priorSql ?? {}), ...(candidateSql ?? {}) };
+        if (!Array.isArray(priorSqlFields) && !Array.isArray(candidateList)) return mergedStep;
+        return {
+          ...mergedStep,
+          sqlInstruction: {
+            ...sqlBase,
+            fields: mergeFieldsByName(
+              Array.isArray(priorSqlFields) ? priorSqlFields : [],
+              Array.isArray(candidateList) ? candidateList : (Array.isArray(priorSqlFields) ? priorSqlFields : []),
+              renames,
+              `action:${index}:write:${stepIndex}`,
+            ),
+          },
+        };
       });
     }
     return shell as ProgramDocument['actions'] extends Array<infer T> ? T : never;
@@ -251,6 +289,44 @@ export function detectSiblingRenames(original: SchemaField[] = [], candidate: Sc
   return issues;
 }
 
+type CriticalPropertyKey = 'lookupQuery' | 'dependsFrom' | 'list';
+
+function fieldHasCriticalProperty(field: SchemaField, key: CriticalPropertyKey): boolean {
+  if (key === 'lookupQuery') return typeof field.lookupQuery === 'string' && field.lookupQuery.trim().length > 0;
+  if (key === 'dependsFrom') return typeof field.dependsFrom?.field === 'string' && field.dependsFrom.field.length > 0;
+  if (key === 'list') return Array.isArray(field.list) && field.list.length > 0;
+  return false;
+}
+
+function criticalPropertyExplicitlyCleared(field: SchemaField, key: CriticalPropertyKey): boolean {
+  const row = field as Record<string, unknown>;
+  return key in row && (row[key] === null || row[key] === undefined);
+}
+
+function detectCriticalPropertyLossInTrees(
+  prior: SchemaField[],
+  next: SchemaField[],
+  contextId: string,
+  contextLabel: string,
+): ValidationIssue[] {
+  const issues: ValidationIssue[] = [];
+  const basePath = contextId === 'list' ? 'sqlInstruction.fields' : contextId;
+  for (const path of collectFieldPaths(prior)) {
+    const before = readAtPath(prior, path);
+    const after = readAtPath(next, path);
+    if (!before || !after) continue;
+    for (const key of ['lookupQuery', 'dependsFrom', 'list'] as const) {
+      if (!fieldHasCriticalProperty(before, key) || fieldHasCriticalProperty(after, key)) continue;
+      if (criticalPropertyExplicitlyCleared(after, key)) continue;
+      issues.push({
+        path: `${basePath}.${path}.${key}`,
+        message: `“${key}” foi removido em ${contextLabel} (${path}) sem valor explícito null. Reaplique o valor ou use null no JSON para limpar de propósito.`,
+      });
+    }
+  }
+  return issues;
+}
+
 export function validateSaveGuardrails(candidate: ProgramDocument, original: ProgramDocument, allowedRemovals?: Set<string>, renames: FieldRename[] = []): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   const originalFields = (original.sqlInstruction?.fields ?? []) as SchemaField[];
@@ -284,7 +360,11 @@ export function validateSaveGuardrails(candidate: ProgramDocument, original: Pro
   const sequence = actionSequenceIssues(original, candidate);
   issues.push(...sequence);
   if (!sequence.length) {
-    for (const context of listEditorContexts(original)) {
+    const contextById = new Map<string, ReturnType<typeof listEditorContexts>[number]>();
+    for (const context of [...listEditorContexts(original), ...listEditorContexts(candidate)]) {
+      contextById.set(context.id, context);
+    }
+    for (const context of contextById.values()) {
       if (context.kind === 'list') continue;
       const prior = readContextFields(original, context.id);
       const next = readContextFields(candidate, context.id);
@@ -297,7 +377,11 @@ export function validateSaveGuardrails(candidate: ProgramDocument, original: Pro
         issues.push({ path: `${context.id}.${path}`, message: `O campo “${path}” sumiu de ${context.label} (${context.path}) sem exclusão confirmada.` });
       }
       issues.push(...typeChangeShapeIssues(prior, next, renames, context.id));
+      issues.push(...detectCriticalPropertyLossInTrees(prior, next, context.id, context.label));
     }
+  }
+  if (Array.isArray(candidateFields)) {
+    issues.push(...detectCriticalPropertyLossInTrees(originalFields, candidateFields, 'list', 'Listagem'));
   }
   for (const rename of renames) {
     const context = listEditorContexts(original).find((item) => item.id === rename.contextId);
@@ -394,6 +478,9 @@ const JSON_CLEAR_WHEN_ABSENT = new Set([
   'afterLookup',
 ]);
 
+/** Chaves removidas somente com valor explícito `null` no JSON / candidato (omissão preserva o valor anterior). */
+export const JSON_CLEARABLE_FIELD_KEYS = [...JSON_CLEAR_WHEN_ABSENT] as const;
+
 export function mergeFieldsByName(original: SchemaField[] = [], edited: SchemaField[] = [], renames: FieldRename[] = [], contextId = 'list', originalParent = '', editedParent = ''): SchemaField[] {
   const previous = new Map(original.map((field) => [field.name, field]));
   return edited.map((field, index) => {
@@ -403,10 +490,7 @@ export function mergeFieldsByName(original: SchemaField[] = [], edited: SchemaFi
       : previous.get(field.name);
     const merged: SchemaField = { ...(old ?? {}) } as SchemaField;
     for (const key of EDITABLE_FIELD_KEYS) {
-      if (!(key in field)) {
-        if (JSON_CLEAR_WHEN_ABSENT.has(key)) delete merged[key];
-        continue;
-      }
+      if (!(key in field)) continue;
       if (field[key] === null && JSON_CLEAR_WHEN_ABSENT.has(key)) delete merged[key];
       else merged[key] = field[key];
     }
@@ -444,9 +528,93 @@ function sanitizeEditedField(field: SchemaField): SchemaField {
   return stripRemoteComboPropsUnlessLkb(next);
 }
 
+export const CONTAINER_FIELD_TYPES = ['918OBJ', '918ARR_OBJ'] as const;
+
+export function isContainerFieldType(fieldtype: string): fieldtype is (typeof CONTAINER_FIELD_TYPES)[number] {
+  return (CONTAINER_FIELD_TYPES as readonly string[]).includes(fieldtype);
+}
+
+export type MergeFieldFromJsonMode = 'patch' | 'structural';
+
+export type MergeFieldFromJsonOptions = {
+  lockIdentity?: boolean;
+  mode?: MergeFieldFromJsonMode;
+};
+
+export type MergeFieldFromJsonErrorCode =
+  | 'NOT_OBJECT'
+  | 'LOCKED_FIELDTYPE'
+  | 'LOCKED_SUBFIELDS'
+  | 'LOCKED_RENAME'
+  | 'STRUCTURAL_NAME_MISMATCH';
+
+export type MergeFieldFromJsonResult =
+  | { ok: true; field: SchemaField; removedChildPaths: string[] }
+  | { ok: false; code: MergeFieldFromJsonErrorCode; message: string };
+
+function mergeSubFieldsFromJson(
+  original: SchemaField[] | undefined,
+  incomingSubFields: unknown,
+): { subFields: SchemaField[]; removedChildPaths: string[] } {
+  if (!Array.isArray(incomingSubFields)) {
+    return { subFields: [], removedChildPaths: nestedFieldPaths(original) };
+  }
+  const incomingChildren = incomingSubFields.filter(isRecord) as SchemaField[];
+  const merged = mergeFieldsByName(original ?? [], incomingChildren, [], 'json-field');
+  const after = new Set(nestedFieldPaths(merged));
+  const removedChildPaths = nestedFieldPaths(original).filter((p) => !after.has(p));
+  const subFields = merged.map((child) => stripRemoteComboPropsUnlessLkb(sanitizeEditedField(child)));
+  return { subFields, removedChildPaths };
+}
+
 /** Aplica o JSON do campo selecionado sobre o objeto canônico, sem apagar chaves que o save preserva. */
-export function mergeFieldFromJson(current: SchemaField, incoming: unknown, lockIdentity: boolean): { field: SchemaField; removedChildPaths: string[] } {
-  if (!isRecord(incoming)) throw new Error('O trecho precisa ser um objeto.');
+export function mergeFieldFromJsonResult(
+  current: SchemaField,
+  incoming: unknown,
+  options: MergeFieldFromJsonOptions = {},
+): MergeFieldFromJsonResult {
+  if (!isRecord(incoming)) {
+    return { ok: false, code: 'NOT_OBJECT', message: 'O trecho precisa ser um objeto.' };
+  }
+  const lockIdentity = !!options.lockIdentity;
+  const mode = options.mode ?? 'patch';
+  const incomingName = typeof incoming.name === 'string' ? incoming.name : undefined;
+  const incomingType = typeof incoming.fieldtype === 'string' ? incoming.fieldtype : undefined;
+  const incomingHasSubFields = 'subFields' in incoming;
+  const incomingSubFieldsArray = incomingHasSubFields && Array.isArray(incoming.subFields);
+
+  if (lockIdentity && incomingName !== undefined && incomingName !== current.name) {
+    if (mode === 'structural') {
+      return {
+        ok: false,
+        code: 'STRUCTURAL_NAME_MISMATCH',
+        message: 'Substituição estrutural exige o mesmo name no JSON. Para renomear, use Editar ou crie outro campo.',
+      };
+    }
+    return {
+      ok: false,
+      code: 'LOCKED_RENAME',
+      message: 'O name no JSON difere do campo gravado. Renomeie pelo assistente Editar, não pelo trecho JSON.',
+    };
+  }
+
+  if (mode === 'patch' && lockIdentity && incomingType !== undefined && incomingType !== current.fieldtype) {
+    return {
+      ok: false,
+      code: 'LOCKED_FIELDTYPE',
+      message: 'O fieldtype no JSON difere do gravado. Use Substituir estrutura (mesmo name) ou Editar.',
+    };
+  }
+
+  if (mode === 'patch' && lockIdentity && incomingHasSubFields && !isContainerFieldType(current.fieldtype)) {
+    return {
+      ok: false,
+      code: 'LOCKED_SUBFIELDS',
+      message:
+        'subFields só pode ser aplicado com Aplicar nesta lista em Grupo (918OBJ) ou Lista repetível (918ARR_OBJ). Use Substituir estrutura para mudar o tipo.',
+    };
+  }
+
   const next: SchemaField = { ...current };
   for (const key of EDITABLE_FIELD_KEYS) {
     if (key === 'name' || key === 'fieldtype' || key === 'subFields' || key === 'order') continue;
@@ -454,28 +622,60 @@ export function mergeFieldFromJson(current: SchemaField, incoming: unknown, lock
       const value = incoming[key];
       if (value === null && JSON_CLEAR_WHEN_ABSENT.has(key)) delete (next as Record<string, unknown>)[key];
       else (next as Record<string, unknown>)[key] = value;
-    } else if (JSON_CLEAR_WHEN_ABSENT.has(key)) delete (next as Record<string, unknown>)[key];
+    }
   }
-  if (lockIdentity) {
+
+  if (mode === 'structural') {
+    if (lockIdentity) {
+      next.name = current.name;
+      if (incomingType !== undefined) next.fieldtype = incomingType;
+    } else {
+      if (incomingName !== undefined) next.name = incomingName;
+      if (incomingType !== undefined) next.fieldtype = incomingType;
+    }
+  } else if (lockIdentity) {
     next.name = current.name;
     next.fieldtype = current.fieldtype;
   } else {
-    if (typeof incoming.name === 'string') next.name = incoming.name;
-    if (typeof incoming.fieldtype === 'string') next.fieldtype = incoming.fieldtype;
+    if (incomingName !== undefined) next.name = incomingName;
+    if (incomingType !== undefined) next.fieldtype = incomingType;
   }
+
   if ('order' in incoming && incoming.order != null) next.order = Number(incoming.order);
+
   let removedChildPaths: string[] = [];
-  if (!('subFields' in incoming)) next.subFields = current.subFields;
-  else if (!Array.isArray(incoming.subFields)) {
+  if (!incomingHasSubFields) {
+    next.subFields = current.subFields;
+  } else if (incomingSubFieldsArray && isContainerFieldType(String(next.fieldtype))) {
+    const mergedChildren = mergeSubFieldsFromJson(
+      Array.isArray(current.subFields) ? (current.subFields as SchemaField[]) : [],
+      incoming.subFields,
+    );
+    next.subFields = mergedChildren.subFields;
+    removedChildPaths = mergedChildren.removedChildPaths;
+  } else if (incomingSubFieldsArray && !isContainerFieldType(String(next.fieldtype))) {
+    return {
+      ok: false,
+      code: 'LOCKED_SUBFIELDS',
+      message: 'subFields exige fieldtype 918OBJ ou 918ARR_OBJ. Ajuste o tipo ou remova subFields do JSON.',
+    };
+  } else {
     removedChildPaths = nestedFieldPaths(current.subFields);
     next.subFields = [];
-  } else {
-    const nextChildren = incoming.subFields.filter(isRecord) as SchemaField[];
-    const after = new Set(nestedFieldPaths(nextChildren));
-    removedChildPaths = nestedFieldPaths(current.subFields).filter((path) => !after.has(path));
-    next.subFields = nextChildren.map((child) => stripRemoteComboPropsUnlessLkb(sanitizeEditedField(child)));
   }
-  return { field: stripRemoteComboPropsUnlessLkb(sanitizeEditedField(next)), removedChildPaths };
+
+  return {
+    ok: true,
+    field: stripRemoteComboPropsUnlessLkb(sanitizeEditedField(next)),
+    removedChildPaths,
+  };
+}
+
+/** Versão legada: modo patch; lança Error se o merge for bloqueado. */
+export function mergeFieldFromJson(current: SchemaField, incoming: unknown, lockIdentity: boolean): { field: SchemaField; removedChildPaths: string[] } {
+  const result = mergeFieldFromJsonResult(current, incoming, { lockIdentity, mode: 'patch' });
+  if (!result.ok) throw new Error(result.message);
+  return { field: result.field, removedChildPaths: result.removedChildPaths };
 }
 
 export function validateProgram(
@@ -745,8 +945,10 @@ export {
 export type { EditorContext, SchemaRailNode } from './editor-context.js';
 
 export {
+  computeFieldCopyCoverage,
   copyFieldToContexts,
   detectFieldShapeDrift,
+  ensureFieldPathInContext,
   isStructuralFieldChange,
   listCopyTargetContexts,
   replaceFieldOnContexts,
@@ -756,6 +958,8 @@ export type {
   CopyFieldReport,
   CopyFieldSkipReason,
   CopyFieldTargetResult,
+  EnsureFieldPathResult,
+  FieldCopyCoverage,
   FieldShapeDrift,
 } from './field-copy.js';
 
@@ -781,10 +985,30 @@ export type {
 
 export {
   alignContextFieldsFromList,
+  computeAlignImpact,
   detectContextFieldDrift,
   detectProgramFieldDrift,
 } from './field-drift.js';
-export type { FieldDriftItem } from './field-drift.js';
+export type { AlignImpact, FieldDriftItem } from './field-drift.js';
+
+export { syncProfileForContextKind } from './field-order.js';
+
+export {
+  assessProgramComplexity,
+  applyListMoveWithPropagation,
+  computeListMovePropagationImpact,
+  detectSaveImpactSummary,
+  diffPropagationRemovals,
+  fieldParityAcrossContexts,
+  removalKeysForRemovedPaths,
+  syncProgramActionsFromList,
+} from './program-safety.js';
+export type {
+  FieldParityRow,
+  ProgramComplexity,
+  PropagationRemovalGroup,
+  SaveImpactItem,
+} from './program-safety.js';
 
 export {
   countArrObjAncestors,

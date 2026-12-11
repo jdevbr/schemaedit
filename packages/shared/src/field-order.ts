@@ -4,8 +4,12 @@ import { moveFieldAtPath } from './field-tree.js';
 import { listEditorContexts, readContextFields, writeContextFields } from './editor-context.js';
 import type { ProgramDocument } from './index.js';
 
-function syncProfileForKind(kind: ReturnType<typeof listEditorContexts>[number]['kind']): FieldTreeSyncProfile {
+export function syncProfileForContextKind(kind: ReturnType<typeof listEditorContexts>[number]['kind']): FieldTreeSyncProfile {
   return kind === 'action-form' ? 'form' : 'sql';
+}
+
+function syncProfileForKind(kind: ReturnType<typeof listEditorContexts>[number]['kind']): FieldTreeSyncProfile {
+  return syncProfileForContextKind(kind);
 }
 
 /** Reorders every non-list editor context to match listagem sibling order (by name), preserving copy-specific props. */

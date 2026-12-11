@@ -18,15 +18,30 @@ import { ValidationRemediationsDrawer, type RemediationSeverityScope } from './V
 import { ComboConditionalFields, DependsFromEditor } from './DependsFromEditor';
 import { DocsDrawer } from './DocsDrawer';
 import { FIELD_OPTIONS, FIELD_MODES, MASK_OPTIONS } from './domain/field-catalog';
-import { fieldListOptionsValid } from './domain/field-list-options';
+import { fieldLkbRbListSourceHint, fieldLkbRbListSourceOk } from './domain/field-list-options';
 import { ContextRail } from './ContextRail';
 import { CopyReportDialog, CopyTargetsDialog, formatCopyReport } from './CopyTargetsDialog';
+import { FieldCopyCoverageHint } from './FieldCopyCoverageHint';
+import { ActionShellPanel } from './ActionShellPanel';
+import { AlignConfirmDialog } from './AlignConfirmDialog';
 import { FieldInspector } from './FieldInspector';
+import { ListReorderConfirmDialog } from './ListReorderConfirmDialog';
+import { SaveImpactDialog } from './SaveImpactDialog';
 import { FieldTree } from './FieldTree';
 import { useConnectionStore } from './stores/connectionStore';
 import { useProgramStore } from './stores/programStore';
 import {
   alignContextFieldsFromList,
+  applyListMoveWithPropagation,
+  assessProgramComplexity,
+  computeAlignImpact,
+  computeListMovePropagationImpact,
+  detectSaveImpactSummary,
+  removalKeysForRemovedPaths,
+  syncProgramActionsFromList,
+  type AlignImpact,
+  type PropagationRemovalGroup,
+  type SaveImpactItem,
   appliedRecordFromItem,
   appendChildAtPath,
   applyRemediationItem as applyRemediationItemToDoc,
@@ -52,8 +67,10 @@ import {
   actionTabCatalog,
   appendFieldToContexts,
   changedFieldKeys,
+  computeFieldCopyCoverage,
   copyFieldToContexts,
   detectFieldShapeDrift,
+  ensureFieldPathInContext,
   isStructuralFieldChange,
   listCopyTargetContexts,
   renameFieldOnCopies,
@@ -137,24 +154,34 @@ type FieldCopyPrompt = {
   pendingBooks?: FieldRename[];
 };
 
-function FieldWizard({ open, onClose, initial, existing, childMode, siblings, tabs, allFieldPaths, contextFields, fieldPath, onSave }: { open: boolean; onClose: () => void; initial: SchemaField; existing: boolean; childMode: boolean; siblings: SchemaField[]; tabs: string[]; allFieldPaths: Array<{ path: string; field: SchemaField }>; contextFields: SchemaField[]; fieldPath: string; onSave: (field: SchemaField, scope: 'list' | 'copies') => void }) {
+function FieldWizard({ open, onClose, initial, existing, childMode, siblings, tabs, allFieldPaths, contextFields, fieldPath, wizardParent, program, contextId, sourceContextLabel, shapeDriftPaths, onAlignContext, onSave }: { open: boolean; onClose: () => void; initial: SchemaField; existing: boolean; childMode: boolean; siblings: SchemaField[]; tabs: string[]; allFieldPaths: Array<{ path: string; field: SchemaField }>; contextFields: SchemaField[]; fieldPath: string; wizardParent: string | null; program?: ProgramDocument; contextId?: string; sourceContextLabel?: string; shapeDriftPaths?: import('@schema/shared').FieldShapeDrift[]; onAlignContext?: (contextId: string) => void; onSave: (field: SchemaField, scope: 'list' | 'copies') => void }) {
   const [draft, setDraft] = useState<SchemaField>(clone(initial)); const [step, setStep] = useState(0); const [optionText, setOptionText] = useState(''); const [dragOption, setDragOption] = useState<number | null>(null); const [error, setError] = useState('');
   useEffect(() => { if (open) { setDraft(clone(initial)); setStep(0); setError(''); } }, [open, initial]);
+  const copyPath = useMemo(() => {
+    if (existing && fieldPath) return fieldPath;
+    const name = String(draft.name ?? '').trim();
+    if (!name || !/^[a-zA-Z][a-zA-Z0-9]*$/.test(name)) return '';
+    return wizardParent ? `${wizardParent}.${name}` : name;
+  }, [existing, fieldPath, draft.name, wizardParent]);
+  const copyCoverage = useMemo(
+    () => (program && contextId && copyPath ? computeFieldCopyCoverage(program, copyPath, contextId) : null),
+    [program, contextId, copyPath],
+  );
   const isOption = ['918LKB', '918RB'].includes(draft.fieldtype); const isCheck = ['918CKB', '918BL'].includes(draft.fieldtype); const isContainer = ['918OBJ', '918ARR_OBJ'].includes(draft.fieldtype); const hasRemoteList = isOption && fieldHasRemoteList(draft); const specialCheckboxList = isCheck && (draft.list ?? []).some(x => typeof x.id === 'boolean');
   const set = (key: string, value: unknown) => setDraft((old) => ({ ...old, [key]: value }));
   const setMode = (key: 'insertmode' | 'editmode', value: string) => set(key, value);
   const addOption = () => { const parsed = optionText.split('|'); const id = (parsed[0] ?? '').trim(); const description = (parsed[1] ?? '').trim(); if (!id || !description) { setError('Digite Valor | Rótulo para adicionar uma opção.'); return; } set('list', [...(draft.list ?? []), { id, description }]); setOptionText(''); setError(''); };
-  const listOk = !isOption || hasRemoteList || fieldListOptionsValid(draft.list); const wizardValid = !!String(draft.name ?? '').trim() && /^[a-zA-Z][a-zA-Z0-9]*$/.test(String(draft.name ?? '')) && !!String(draft.alias ?? '').trim() && !siblings.some(x => x.name === draft.name && x.name !== initial.name) && (isContainer || !(draft.subFields?.length)) && listOk && (!childMode || !String(draft.name ?? '').toLowerCase().startsWith('enabled') || !siblings.some(x => x.name.toLowerCase().startsWith('enabled') && x.name !== draft.name && x.name !== initial.name)) && (draft.length === undefined || Number.isInteger(Number(draft.length)) && Number(draft.length) >= 0) && (draft.numberOfDecimals === undefined || Number.isInteger(Number(draft.numberOfDecimals)) && Number(draft.numberOfDecimals) >= 0);
-  const save = (scope: 'list' | 'copies') => { const fieldName = String(draft.name ?? '').trim(); const fieldAlias = String(draft.alias ?? '').trim(); if (!fieldName || !fieldAlias) { setError('Preencha o nome técnico e o rótulo.'); return; } if (!/^[a-zA-Z][a-zA-Z0-9]*$/.test(fieldName)) { setError('O nome técnico deve começar com uma letra e conter somente letras e números.'); return; } if (siblings.some(x => x.name === draft.name && x.name !== initial.name)) { setError('Já existe um campo irmão com este nome.'); return; } if (!isContainer && (draft.subFields?.length ?? 0) > 0) { setError('Este campo tem filhos. O tipo precisa continuar Grupo ou Lista repetível.'); return; } if (isOption && !hasRemoteList && !fieldListOptionsValid(draft.list)) { setError('Corrija os ids das opções (valor e rótulo únicos), ou configure combo remoto (lookupQuery, customComboCode ou url) no passo Condicionais.'); return; } if (draft.name.toLowerCase().startsWith('enabled') && siblings.some(x => x.name.toLowerCase().startsWith('enabled') && x.name !== draft.name && x.name !== initial.name)) { setError(`Este grupo já tem um interruptor (${siblings.find(x => x.name.toLowerCase().startsWith('enabled') && x.name !== initial.name)?.name}). O Admin só reconhece um.`); return; } if (draft.length !== undefined && draft.length !== null && (!Number.isInteger(Number(draft.length)) || Number(draft.length) < 0 || Number(draft.length) > 100000)) { setError('Tamanho deve ser um inteiro entre zero e 100000.'); return; } if (draft.numberOfDecimals !== undefined && draft.numberOfDecimals !== null && (!Number.isInteger(Number(draft.numberOfDecimals)) || Number(draft.numberOfDecimals) < 0 || Number(draft.numberOfDecimals) > 20)) { setError('Casas decimais devem ser um inteiro entre zero e 20.'); return; } let next: SchemaField = { ...draft, required: !!draft.required }; if (!['918TX', '918CALC', '918NR'].includes(next.fieldtype)) next.length = null; if (next.fieldtype !== '918NR') next.numberOfDecimals = null; if (isCheck) { if (String(draft.checkboxStorage) === 'SN') next.list = [{ id: 'S', description: 'checked' }, { id: 'N', description: 'unchecked' }]; else if (!specialCheckboxList && String(draft.checkboxStorage) === 'BOOLEAN') next.list = null; } if (next.dependsFrom?.field) { const idx = buildFieldPathIndex(contextFields); next.dependsFrom = { ...next.dependsFrom, field: persistDependsFromField(fieldPath, next.dependsFrom.field, idx) }; } next = fieldPath ? normalizeDependsFromSubtree(next, contextFields, fieldPath) : next; delete next.checkboxStorage; delete next.customMask; if (next.mask === 'CUSTOM' || next.mask === 'custom') delete next.mask; onSave(next, scope); };
+  const listOk = !isOption || fieldLkbRbListSourceOk(draft); const wizardValid = !!String(draft.name ?? '').trim() && /^[a-zA-Z][a-zA-Z0-9]*$/.test(String(draft.name ?? '')) && !!String(draft.alias ?? '').trim() && !siblings.some(x => x.name === draft.name && x.name !== initial.name) && (isContainer || !(draft.subFields?.length)) && listOk && (!childMode || !String(draft.name ?? '').toLowerCase().startsWith('enabled') || !siblings.some(x => x.name.toLowerCase().startsWith('enabled') && x.name !== draft.name && x.name !== initial.name)) && (draft.length === undefined || Number.isInteger(Number(draft.length)) && Number(draft.length) >= 0) && (draft.numberOfDecimals === undefined || Number.isInteger(Number(draft.numberOfDecimals)) && Number(draft.numberOfDecimals) >= 0);
+  const save = (scope: 'list' | 'copies') => { const fieldName = String(draft.name ?? '').trim(); const fieldAlias = String(draft.alias ?? '').trim(); if (!fieldName || !fieldAlias) { setError('Preencha o nome técnico e o rótulo.'); return; } if (!/^[a-zA-Z][a-zA-Z0-9]*$/.test(fieldName)) { setError('O nome técnico deve começar com uma letra e conter somente letras e números.'); return; } if (siblings.some(x => x.name === draft.name && x.name !== initial.name)) { setError('Já existe um campo irmão com este nome.'); return; } if (!isContainer && (draft.subFields?.length ?? 0) > 0) { setError('Este campo tem filhos. O tipo precisa continuar Grupo ou Lista repetível.'); return; } if (isOption && !fieldLkbRbListSourceOk(draft)) { setError(fieldLkbRbListSourceHint(draft)); return; } if (draft.name.toLowerCase().startsWith('enabled') && siblings.some(x => x.name.toLowerCase().startsWith('enabled') && x.name !== draft.name && x.name !== initial.name)) { setError(`Este grupo já tem um interruptor (${siblings.find(x => x.name.toLowerCase().startsWith('enabled') && x.name !== initial.name)?.name}). O Admin só reconhece um.`); return; } if (draft.length !== undefined && draft.length !== null && (!Number.isInteger(Number(draft.length)) || Number(draft.length) < 0 || Number(draft.length) > 100000)) { setError('Tamanho deve ser um inteiro entre zero e 100000.'); return; } if (draft.numberOfDecimals !== undefined && draft.numberOfDecimals !== null && (!Number.isInteger(Number(draft.numberOfDecimals)) || Number(draft.numberOfDecimals) < 0 || Number(draft.numberOfDecimals) > 20)) { setError('Casas decimais devem ser um inteiro entre zero e 20.'); return; } let next: SchemaField = { ...draft, required: !!draft.required }; if (!['918TX', '918CALC', '918NR'].includes(next.fieldtype)) next.length = null; if (next.fieldtype !== '918NR') next.numberOfDecimals = null; if (isCheck) { if (String(draft.checkboxStorage) === 'SN') next.list = [{ id: 'S', description: 'checked' }, { id: 'N', description: 'unchecked' }]; else if (!specialCheckboxList && String(draft.checkboxStorage) === 'BOOLEAN') next.list = null; } if (next.dependsFrom?.field) { const idx = buildFieldPathIndex(contextFields); next.dependsFrom = { ...next.dependsFrom, field: persistDependsFromField(fieldPath, next.dependsFrom.field, idx) }; } next = fieldPath ? normalizeDependsFromSubtree(next, contextFields, fieldPath) : next; delete next.checkboxStorage; delete next.customMask; if (next.mask === 'CUSTOM' || next.mask === 'custom') delete next.mask; onSave(next, scope); };
   return <Dialog open={open} onClose={onClose} fullWidth maxWidth="md"><DialogTitle><Typography variant="h6">{existing ? 'Editar campo' : 'Novo campo'}</Typography><Typography variant="body2" color="text.secondary">Configure visualmente as propriedades do campo.</Typography></DialogTitle><DialogContent dividers>
     <Stepper activeStep={step} alternativeLabel sx={{ mb: 3 }}>{['O que é', 'Onde aparece', 'Detalhes do tipo', 'Regras', 'Condicionais'].map((x) => <Step key={x}><StepLabel>{x}</StepLabel></Step>)}</Stepper>
     {step === 0 && <Stack spacing={2}><FormControl fullWidth><InputLabel>Tipo de campo</InputLabel><Select value={draft.fieldtype} label="Tipo de campo (fieldtype)" onChange={(e) => { const fieldtype = String(e.target.value); setDraft((old) => ({ ...old, fieldtype, ...(!['918TX', '918CALC', '918NR'].includes(fieldtype) ? { length: null } : {}), ...(fieldtype !== '918NR' ? { numberOfDecimals: null } : {}) })); }}>{FIELD_OPTIONS.map(x => <MenuItem key={x.code} value={x.code}>{x.label}<Typography component="span" variant="caption" color="text.secondary" sx={{ ml: 1 }}>· {x.code}</Typography></MenuItem>)}</Select></FormControl><TextField label="Rótulo (alias)" value={draft.alias ?? ''} onChange={(e) => set('alias', e.target.value)} required /><TextField label="Nome técnico (name)" value={draft.name} onChange={(e) => { const name = e.target.value; set('name', name); if (childMode && name.toLowerCase().startsWith('enabled') && !draft.alias?.trim()) set('alias', 'Ativar?') }} required helperText="Comece com letra; use somente letras e números. Este é o identificador gravado no programa." /><Typography variant="caption" color="text.secondary">Código do catálogo: <Box component="span" className="mono">{draft.fieldtype}</Box></Typography></Stack>}
     {step === 1 && <Stack spacing={2}><FormControl fullWidth><InputLabel>Abas</InputLabel><Select multiple value={draft.tabs ?? []} label="Abas (tabs)" onChange={(e) => set('tabs', typeof e.target.value === 'string' ? e.target.value.split(',') : e.target.value as string[])} renderValue={(v) => Array.isArray(v) ? v.join(', ') : String(v)}>{tabs.map((tab) => <MenuItem key={tab} value={tab}><Checkbox checked={(draft.tabs ?? []).includes(tab)} />{tab}</MenuItem>)}</Select><FormHelperText>Sem aba, o campo não aparece nas telas de programas.</FormHelperText></FormControl><Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}><FormControl fullWidth><InputLabel>Na inclusão</InputLabel><Select value={draft.insertmode ?? '919LE'} label="Na inclusão (insertmode)" onChange={(e) => setMode('insertmode', String(e.target.value))}>{Object.entries(FIELD_MODES).map(([code, name]) => <MenuItem value={code} key={code}>{String(name)}</MenuItem>)}</Select></FormControl><FormControl fullWidth><InputLabel>Na edição</InputLabel><Select value={draft.editmode ?? '919LE'} label="Na edição (editmode)" onChange={(e) => setMode('editmode', String(e.target.value))}>{Object.entries(FIELD_MODES).map(([code, name]) => <MenuItem value={code} key={code}>{String(name)}</MenuItem>)}</Select></FormControl></Stack>{childMode ? <FormHelperText>No Admin Plus, o filho usa estes modos quando gravados; se omitir no schema, herda o modo do grupo pai. <strong>Não mostrar (919NE)</strong> oculta o campo dentro do grupo.</FormHelperText> : <FormHelperText>Só visualizar aparece na tela. A ação genérica do back só grava Pode editar.</FormHelperText>}<FormControlLabel control={<Switch checked={!!draft.required} onChange={(e) => set('required', e.target.checked)} />} label="Obrigatório (required)" /></Stack>}
-    {step === 2 && <Stack spacing={2}>{['918TX', '918CALC', '918NR'].includes(draft.fieldtype) && <TextField type="number" label="Tamanho máximo (length)" value={draft.length ?? ''} onChange={(e) => set('length', e.target.value === '' ? null : Number(e.target.value))} inputProps={{ min: 0, step: 1 }} />}{draft.fieldtype === '918NR' && <TextField type="number" label="Casas decimais (numberOfDecimals)" value={draft.numberOfDecimals ?? ''} onChange={(e) => set('numberOfDecimals', e.target.value === '' ? null : Number(e.target.value))} inputProps={{ min: 0, step: 1 }} />}{['918TX', '918DT'].includes(draft.fieldtype) && <FormControl fullWidth><InputLabel>Máscara</InputLabel><Select value={MASK_OPTIONS.some(x => x.value === draft.mask) ? String(draft.mask ?? '') : ''} label="Máscara (mask)" onChange={(e) => set('mask', e.target.value === '' ? null : String(e.target.value))}>{MASK_OPTIONS.map(x => <MenuItem key={x.value || 'none'} value={x.value}>{x.label}</MenuItem>)}</Select>{typeof draft.mask === 'string' && draft.mask !== '' && !MASK_OPTIONS.some(x => x.value === draft.mask) && <FormHelperText>Máscara já gravada: {String(draft.mask)}. Escolha uma opção do catálogo para substituí-la.</FormHelperText>}</FormControl>}{isOption && <><Typography variant="subtitle2">Opções da lista</Typography><Stack direction="row" spacing={1}><TextField fullWidth size="small" placeholder="valor-id | Rótulo" value={optionText} onChange={(e) => setOptionText(e.target.value)} /><Button onClick={addOption} startIcon={<AddRounded />}>Adicionar</Button></Stack>{(draft.list ?? []).map((opt, i) => <Box className="option-row" key={`${opt.id}-${i}`} draggable onDragStart={(e) => { setDragOption(i); e.dataTransfer.setData('text/plain', String(i)); }} onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); const from = dragOption ?? Number(e.dataTransfer.getData('text/plain')); if (!Number.isInteger(from) || from === i) return; const next = [...(draft.list ?? [])]; const [moved] = next.splice(from, 1); next.splice(i, 0, moved); set('list', next); setDragOption(null); }} onDragEnd={() => setDragOption(null)}><TextField size="small" label="Valor (list[].id)" value={String(opt.id)} onChange={(e) => set('list', (draft.list ?? []).map((x, j) => j === i ? { ...x, id: e.target.value } : x))} /><TextField size="small" label="Rótulo (alias)" value={opt.description ?? ''} onChange={(e) => set('list', (draft.list ?? []).map((x, j) => j === i ? { ...x, description: e.target.value } : x))} /><IconButton color="error" onClick={() => set('list', (draft.list ?? []).filter((_, j) => j !== i))}><DeleteOutlineRounded /></IconButton></Box>)}</>}{isCheck && (specialCheckboxList ? <Alert severity="info" action={String(draft.checkboxStorage) === 'SN' ? undefined : <Button color="inherit" size="small" onClick={() => set('checkboxStorage', 'SN')}>Normalizar para S/N</Button>}>{String(draft.checkboxStorage) === 'SN' ? 'A lista será gravada como S/N ao salvar este campo.' : `Lista especial já gravada (${String(draft.list?.[0]?.id)}/${String(draft.list?.[1]?.id)}). Ela será preservada até você confirmar a normalização.`}</Alert> : <FormControlLabel control={<Switch checked={String(draft.checkboxStorage) === 'SN' || (draft.list?.[0]?.id === 'S' && draft.list?.[1]?.id === 'N')} onChange={(e) => set('checkboxStorage', e.target.checked ? 'SN' : 'BOOLEAN')} />} label="Guardar como S/N" />)}{draft.fieldtype === '918CALC' && <Alert severity="info">O texto calculado não executa fórmula. Use “Só visualizar” para travar.</Alert>}{draft.fieldtype === '918IM' && <Alert severity="info">Extensões suportadas pelo Admin: JPEG, JPG e BMP.</Alert>}{isContainer && <Alert severity="info">Você pode concluir o grupo agora e adicionar os campos internos pela árvore; o documento só será enviado quando houver ao menos um filho.</Alert>}</Stack>}
+    {step === 2 && <Stack spacing={2}>{['918TX', '918CALC', '918NR'].includes(draft.fieldtype) && <TextField type="number" label="Tamanho máximo (length)" value={draft.length ?? ''} onChange={(e) => set('length', e.target.value === '' ? null : Number(e.target.value))} inputProps={{ min: 0, step: 1 }} />}{draft.fieldtype === '918NR' && <TextField type="number" label="Casas decimais (numberOfDecimals)" value={draft.numberOfDecimals ?? ''} onChange={(e) => set('numberOfDecimals', e.target.value === '' ? null : Number(e.target.value))} inputProps={{ min: 0, step: 1 }} />}{['918TX', '918DT'].includes(draft.fieldtype) && <FormControl fullWidth><InputLabel>Máscara</InputLabel><Select value={MASK_OPTIONS.some(x => x.value === draft.mask) ? String(draft.mask ?? '') : ''} label="Máscara (mask)" onChange={(e) => set('mask', e.target.value === '' ? null : String(e.target.value))}>{MASK_OPTIONS.map(x => <MenuItem key={x.value || 'none'} value={x.value}>{x.label}</MenuItem>)}</Select>{typeof draft.mask === 'string' && draft.mask !== '' && !MASK_OPTIONS.some(x => x.value === draft.mask) && <FormHelperText>Máscara já gravada: {String(draft.mask)}. Escolha uma opção do catálogo para substituí-la.</FormHelperText>}</FormControl>}{isOption && <><Typography variant="subtitle2">Opções da lista</Typography><Stack direction="row" spacing={1}><TextField fullWidth size="small" placeholder="valor-id | Rótulo" value={optionText} onChange={(e) => setOptionText(e.target.value)} /><Button onClick={addOption} startIcon={<AddRounded />}>Adicionar</Button></Stack>{(draft.list ?? []).map((opt, i) => <Box className="option-row" key={`${opt.id}-${i}`} draggable onDragStart={(e) => { setDragOption(i); e.dataTransfer.setData('text/plain', String(i)); }} onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); const from = dragOption ?? Number(e.dataTransfer.getData('text/plain')); if (!Number.isInteger(from) || from === i) return; const next = [...(draft.list ?? [])]; const [moved] = next.splice(from, 1); next.splice(i, 0, moved); set('list', next); setDragOption(null); }} onDragEnd={() => setDragOption(null)}><TextField size="small" label="Valor (list[].id)" value={String(opt.id)} onChange={(e) => set('list', (draft.list ?? []).map((x, j) => j === i ? { ...x, id: e.target.value } : x))} /><TextField size="small" label="Rótulo (alias)" value={opt.description ?? ''} onChange={(e) => set('list', (draft.list ?? []).map((x, j) => j === i ? { ...x, description: e.target.value } : x))} /><IconButton color="error" onClick={() => set('list', (draft.list ?? []).filter((_, j) => j !== i))}><DeleteOutlineRounded /></IconButton></Box>)}{!fieldLkbRbListSourceOk(draft) && <Alert severity={(draft.list?.length ?? 0) > 0 ? 'error' : 'info'}>{fieldLkbRbListSourceHint(draft)}</Alert>}<FormHelperText>Liste opções válidas aqui (valores únicos) <strong>ou</strong> deixe vazio e use combo remoto no passo Condicionais.</FormHelperText></>}{isCheck && (specialCheckboxList ? <Alert severity="info" action={String(draft.checkboxStorage) === 'SN' ? undefined : <Button color="inherit" size="small" onClick={() => set('checkboxStorage', 'SN')}>Normalizar para S/N</Button>}>{String(draft.checkboxStorage) === 'SN' ? 'A lista será gravada como S/N ao salvar este campo.' : `Lista especial já gravada (${String(draft.list?.[0]?.id)}/${String(draft.list?.[1]?.id)}). Ela será preservada até você confirmar a normalização.`}</Alert> : <FormControlLabel control={<Switch checked={String(draft.checkboxStorage) === 'SN' || (draft.list?.[0]?.id === 'S' && draft.list?.[1]?.id === 'N')} onChange={(e) => set('checkboxStorage', e.target.checked ? 'SN' : 'BOOLEAN')} />} label="Guardar como S/N" />)}{draft.fieldtype === '918CALC' && <Alert severity="info">O texto calculado não executa fórmula. Use “Só visualizar” para travar.</Alert>}{draft.fieldtype === '918IM' && <Alert severity="info">Extensões suportadas pelo Admin: JPEG, JPG e BMP.</Alert>}{isContainer && <Alert severity="info">Você pode concluir o grupo agora e adicionar os campos internos pela árvore; o documento só será enviado quando houver ao menos um filho.</Alert>}</Stack>}
         {step === 3 && <Stack spacing={1.5}>{childMode && draft.fieldtype === '918LKB' && fieldHasRemoteList(draft) && !!draft.grid && <Alert severity="info">{NESTED_LKB_GRID_MISLEADING}</Alert>}<FormControlLabel control={<Switch checked={!!draft.grid} onChange={(e) => set('grid', e.target.checked)} />} label="Coluna na grade (grid)" /><FormControlLabel control={<Switch checked={!!draft.search} onChange={(e) => set('search', e.target.checked)} />} label="Entra na busca (search)" /><FormControlLabel control={<Switch checked={!!draft.primary} disabled={!!siblings.find(x => x.primary === true && x.name !== draft.name && x.name !== initial.name)} onChange={(e) => set('primary', e.target.checked)} />} label="Chave do registro (primary)" />{siblings.find(x => x.primary === true && x.name !== draft.name && x.name !== initial.name) && <FormHelperText>Já existe uma chave: {siblings.find(x => x.primary === true && x.name !== draft.name && x.name !== initial.name)?.name}</FormHelperText>}<TextField label="Esconder por origem (hiddenIfOrigins)" value={draft.hiddenIfOrigins ?? ''} onChange={(e) => set('hiddenIfOrigins', e.target.value)} helperText="Códigos separados por vírgula." /><TextField label="Desabilitar por origem (disableIfOrigins)" value={draft.disableIfOrigins ?? ''} onChange={(e) => set('disableIfOrigins', e.target.value)} helperText="O Admin compara a string inteira, não a lista." />{['918DT', '918NR', '918TX'].includes(draft.fieldtype) && <FormControlLabel control={<Switch checked={!!draft.filterBetween} onChange={(e) => set('filterBetween', e.target.checked)} />} label="Filtro de/até (filterBetween)" />}</Stack>}
-    {step === 4 && <Stack spacing={2}>{existing && isStructuralFieldChange(initial, draft) && <Alert severity="warning">Tipo ou filhos mudaram em relação ao valor carregado. Ao usar <strong>Aplicar nas cópias</strong>, confirme a substituição completa do campo nas listas marcadas.</Alert>}<DependsFromEditor dependsFrom={draft.dependsFrom} contextFields={contextFields} allFieldPaths={allFieldPaths} ownerPath={fieldPath} onChange={(next) => set('dependsFrom', next)} /><ComboConditionalFields draft={draft} set={set} allFieldPaths={allFieldPaths} ownerPath={fieldPath} />{childMode && draft.fieldtype === '918LKB' && fieldHasRemoteList(draft) && <Alert severity="info">{NESTED_LKB_MISSING_LABEL_SIBLING}</Alert>}{childMode && draft.fieldtype === '918TX' && fieldHasRemoteList(draft) && <Alert severity="warning">{NESTED_TX_WITH_LOOKUP_QUERY}</Alert>}{childMode && draft.fieldtype === '918LKB' && fieldHasRemoteList(draft) && !hasNestedLookupDisplayLabelSibling(draft, siblings) && <Alert severity="warning">Neste grupo ainda não há um irmão 918TX para gravar o rótulo (ex.: <strong>campaignname</strong>). A grade do Admin Plus usa esse texto, não o id do LKB.</Alert>}{isContainer && <Alert severity="info">Em grupos, prefira um filho enabled* (nome começando com enabled) para esconder irmãos sem dependsFrom em cada campo.</Alert>}{childMode && draft.name.toLowerCase().startsWith('enabled') && <Alert severity="success">Este é um interruptor do grupo. Desmarcado, o Admin esconde os irmãos.</Alert>}</Stack>}
+    {step === 4 && <Stack spacing={2}>{copyCoverage && copyPath && <FieldCopyCoverageHint fieldPath={copyPath} candidateCount={copyCoverage.candidates.length} missing={copyCoverage.missing} sourceContextLabel={sourceContextLabel} shapeDrift={shapeDriftPaths} onAlignContext={onAlignContext} compact />}{existing && isStructuralFieldChange(initial, draft) && <Alert severity="warning">Tipo ou filhos mudaram em relação ao valor carregado. Ao usar <strong>Aplicar nas cópias</strong>, confirme a substituição completa do campo nas listas marcadas.</Alert>}<DependsFromEditor dependsFrom={draft.dependsFrom} contextFields={contextFields} allFieldPaths={allFieldPaths} ownerPath={fieldPath} onChange={(next) => set('dependsFrom', next)} /><ComboConditionalFields draft={draft} set={set} allFieldPaths={allFieldPaths} ownerPath={fieldPath} />{childMode && draft.fieldtype === '918LKB' && fieldHasRemoteList(draft) && <Alert severity="info">{NESTED_LKB_MISSING_LABEL_SIBLING}</Alert>}{childMode && draft.fieldtype === '918TX' && fieldHasRemoteList(draft) && <Alert severity="warning">{NESTED_TX_WITH_LOOKUP_QUERY}</Alert>}{childMode && draft.fieldtype === '918LKB' && fieldHasRemoteList(draft) && !hasNestedLookupDisplayLabelSibling(draft, siblings) && <Alert severity="warning">Neste grupo ainda não há um irmão 918TX para gravar o rótulo (ex.: <strong>campaignname</strong>). A grade do Admin Plus usa esse texto, não o id do LKB.</Alert>}{isContainer && <Alert severity="info">Em grupos, prefira um filho enabled* (nome começando com enabled) para esconder irmãos sem dependsFrom em cada campo.</Alert>}{childMode && draft.name.toLowerCase().startsWith('enabled') && <Alert severity="success">Este é um interruptor do grupo. Desmarcado, o Admin esconde os irmãos.</Alert>}</Stack>}
     {error && <Alert severity="error" sx={{ mt: 2 }}>{error}</Alert>}
-  </DialogContent><DialogActions sx={{ flexWrap: 'wrap', gap: 1 }}><Button onClick={onClose}>Cancelar</Button>{step > 0 && <Button startIcon={<ArrowBackRounded />} onClick={() => setStep(step - 1)}>Voltar</Button>}{step < 4 && <Button variant="outlined" endIcon={<ArrowForwardRounded />} onClick={() => { setError(''); setStep(step + 1) }}>Continuar</Button>}{step === 4 && <><Button variant="contained" onClick={() => save('list')} disabled={!wizardValid}>Aplicar nesta lista</Button><Button variant="outlined" onClick={() => save('copies')} disabled={!wizardValid}>Aplicar nas cópias deste campo</Button></>}</DialogActions></Dialog>;
+  </DialogContent><DialogActions sx={{ flexWrap: 'wrap', gap: 1 }}><Button onClick={onClose}>Cancelar</Button>{step > 0 && <Button startIcon={<ArrowBackRounded />} onClick={() => setStep(step - 1)}>Voltar</Button>}{step < 4 && <Button variant="outlined" endIcon={<ArrowForwardRounded />} onClick={() => { setError(''); setStep(step + 1) }}>Continuar</Button>}{step === 4 && <><Button variant="contained" onClick={() => save('list')} disabled={!wizardValid}>Aplicar nesta lista</Button><Button variant="outlined" onClick={() => save('copies')} disabled={!wizardValid || !!(copyCoverage && !copyCoverage.candidates.length && !copyCoverage.missing.length && existing)}>Aplicar nas cópias deste campo</Button></>}</DialogActions></Dialog>;
 }
 
 function DeleteDialog({ open, path, field, hasCopies, onClose, onConfirm }: { open: boolean; path: string; field: SchemaField | null; hasCopies: boolean; onClose: () => void; onConfirm: (scope: 'list' | 'copies') => void }) {
@@ -164,7 +191,7 @@ function DeleteDialog({ open, path, field, hasCopies, onClose, onConfirm }: { op
 }
 
 function EditorPage() {
-  const { code = '' } = useParams(); const navigate = useNavigate(); const { loaded, draft, selectedPath, dirty, staleDraftDiscarded, confirmedRemovals, renames, setProgram, updateDraft, select, discard, discardDraftForCode, saved, confirmRemoval, confirmRenames, clearStaleNotice } = useProgramStore(); const connection = useConnectionStore(s => s.connection);
+  const { code = '' } = useParams(); const navigate = useNavigate(); const { loaded, draft, selectedPath, dirty, staleDraftDiscarded, confirmedRemovals, renames, setProgram, updateDraft, select, discard, discardDraftForCode, saved, confirmRemoval, confirmRemovals, confirmRenames, clearStaleNotice } = useProgramStore(); const connection = useConnectionStore(s => s.connection);
   const [busy, setBusy] = useState(true); const [loadAttempt, setLoadAttempt] = useState(0); const [discardReloadOpen, setDiscardReloadOpen] = useState(false); const [saving, setSaving] = useState(false); const [error, setError] = useState(''); const [editorMessage, setEditorMessage] = useState(''); const [issues, setIssues] = useState<ValidationIssue[]>([]); const [notice, setNotice] = useState(''); const [activeTab, setActiveTab] = useState(''); const [wizard, setWizard] = useState<{ open: boolean; path: string | null; parent: string | null }>({ open: false, path: null, parent: null }); const [deleteInfo, setDeleteInfo] = useState<{ path: string; field: SchemaField } | null>(null); const [preview, setPreview] = useState(false); const [previewMode, setPreviewMode] = useState<'insert' | 'edit'>('edit'); const [docsOpen, setDocsOpen] = useState(false); const [driftOpen, setDriftOpen] = useState(false); const [remediationsOpen, setRemediationsOpen] = useState(false);
   const [remediationOpenScope, setRemediationOpenScope] = useState<RemediationSeverityScope | undefined>(undefined);
   const openRemediations = (scope?: RemediationSeverityScope) => {
@@ -178,6 +205,15 @@ function EditorPage() {
   const [copyReportOpen, setCopyReportOpen] = useState(false);
   const [copyReportText, setCopyReportText] = useState('');
   const [inspectorJsonDirty, setInspectorJsonDirty] = useState(false);
+  const [alignConfirm, setAlignConfirm] = useState<{ contextId: string; label: string; impact: AlignImpact } | null>(null);
+  const [listMovePending, setListMovePending] = useState<{ from: string; to: string; groups: PropagationRemovalGroup[] } | null>(null);
+  const [saveImpactOpen, setSaveImpactOpen] = useState(false);
+  const [saveImpactItems, setSaveImpactItems] = useState<SaveImpactItem[]>([]);
+  const [syncActionsOpen, setSyncActionsOpen] = useState(false);
+  const [removeTabConfirmOpen, setRemoveTabConfirmOpen] = useState(false);
+  const [strictWarnings, setStrictWarnings] = useState(
+    () => typeof localStorage !== 'undefined' && localStorage.getItem('schema-edit-strict-warnings') === '1',
+  );
   const handleInspectorJsonDirty = useCallback((value: boolean) => setInspectorJsonDirty(value), []);
   useEffect(() => {
     setInspectorJsonDirty(false);
@@ -197,6 +233,25 @@ function EditorPage() {
     () => (draft && copyPrompt ? listCopyTargetContexts(draft, copyPrompt.path, copyPrompt.sourceContextId) : []),
     [draft, copyPrompt],
   );
+  const copyMissingCandidates = useMemo(
+    () =>
+      draft && copyPrompt
+        ? computeFieldCopyCoverage(draft, copyPrompt.path, copyPrompt.sourceContextId).missing
+        : [],
+    [draft, copyPrompt],
+  );
+  const copyPromptShapeDrift = useMemo(
+    () => (draft && copyPrompt ? detectFieldShapeDrift(draft, copyPrompt.path) : []),
+    [draft, copyPrompt],
+  );
+  const fieldCopyCoverage = useMemo(
+    () => (draft && selectedPath && context ? computeFieldCopyCoverage(draft, selectedPath, context.id) : null),
+    [draft, selectedPath, context],
+  );
+  const wizardShapeDrift = useMemo(
+    () => (draft && wizard.path ? detectFieldShapeDrift(draft, wizard.path) : []),
+    [draft, wizard.path],
+  );
   const programValidation = useMemo(
     () =>
       draft && loaded
@@ -204,11 +259,52 @@ function EditorPage() {
         : ([] as ValidationIssue[]),
     [draft, loaded],
   );
-  const alignWithList = () => {
-    if (!draft || !context || context.id === 'list') return;
-    update(alignContextFieldsFromList(draft, context.id));
-    setNotice(`Campos alinhados com a listagem em “${context.label}”. dependsFrom foi normalizado.`);
+  const requestAlignWithList = (targetContextId: string, targetLabel: string) => {
+    if (!draft || targetContextId === 'list') return;
+    const impact = computeAlignImpact(draft, targetContextId);
+    setAlignConfirm({ contextId: targetContextId, label: targetLabel, impact });
+  };
+  const confirmAlignWithList = () => {
+    if (!draft || !alignConfirm) return;
+    const fieldsBefore = readContextFields(draft, alignConfirm.contextId);
+    const removalKeys = removalKeysForRemovedPaths(
+      alignConfirm.contextId,
+      fieldsBefore,
+      alignConfirm.impact.removedPaths,
+    );
+    if (removalKeys.length) confirmRemovals(removalKeys);
+    update(alignContextFieldsFromList(draft, alignConfirm.contextId));
+    setNotice(`Campos alinhados com a listagem em “${alignConfirm.label}”. dependsFrom foi normalizado.`);
+    setAlignConfirm(null);
     setDriftOpen(false);
+  };
+  const requestListMove = (from: string, to: string) => {
+    if (!draft || !context) return;
+    if (context.id !== 'list') {
+      update(moveField(draft, context.id, from, to));
+      return;
+    }
+    const groups = computeListMovePropagationImpact(draft, from, to);
+    if (!groups.some((g) => g.removedPaths.length > 0)) {
+      update(applyListMoveWithPropagation(draft, from, to));
+      return;
+    }
+    setListMovePending({ from, to, groups });
+  };
+  const confirmListMove = () => {
+    if (!draft || !listMovePending) return;
+    const keys = listMovePending.groups.flatMap((group) =>
+      removalKeysForRemovedPaths(group.contextId, readContextFields(draft, group.contextId), group.removedPaths),
+    );
+    if (keys.length) confirmRemovals(keys);
+    update(applyListMoveWithPropagation(draft, listMovePending.from, listMovePending.to));
+    setListMovePending(null);
+    setNotice('Ordem atualizada na listagem e cópias relacionadas.');
+  };
+  const programComplexity = useMemo(() => (draft ? assessProgramComplexity(draft) : 'simple'), [draft]);
+  const alignWithList = () => {
+    if (!context || context.id === 'list') return;
+    requestAlignWithList(context.id, context.label);
   };
   const errors = draft && loaded
     ? [...validateSaveGuardrails(draft, loaded, confirmedRemovals, renames), ...programValidation]
@@ -227,8 +323,11 @@ function EditorPage() {
     const extra = saveAttemptIssues.filter(
       (issue) => isBlockingValidationIssue(issue) && !keys.has(`${issue.path}\0${issue.message}`),
     );
-    return [...blockingErrors, ...extra];
-  }, [blockingErrors, saveAttemptIssues]);
+    const strictAsErrors = strictWarnings
+      ? validationWarnings.map((issue) => ({ ...issue, level: 'error' as const }))
+      : [];
+    return [...blockingErrors, ...extra, ...strictAsErrors];
+  }, [blockingErrors, saveAttemptIssues, strictWarnings, validationWarnings]);
   const saveDisabledByValidation = displayBlocking.length > 0;
   const saveBlockedHint =
     dirty && saveDisabledByValidation && !editorMessage ? displayBlocking[0]?.message : ''; const selected = selectedPath ? readAtPath(currentFields, selectedPath) : null; const siblings = selectedPath ? selectedPath.includes('.') ? readAtPath(currentFields, selectedPath.slice(0, selectedPath.lastIndexOf('.')))?.subFields ?? [] : currentFields : currentFields;
@@ -338,25 +437,48 @@ function EditorPage() {
         : msg,
     );
   };
-  const confirmFieldCopy = (targetIds: string[], options: { forceReplace: boolean }) => {
+  const confirmFieldCopy = (targetIds: string[], missingIds: string[], options: { forceReplace: boolean }) => {
     if (!copyPrompt || !draft) return;
     let next = draft;
     const { path, field, before, sourceContextId, renameFrom, renameTo, pendingBooks = [] } = copyPrompt;
+    const contextsById = new Map((draft ? listEditorContexts(draft) : []).map((c) => [c.id, c]));
+    const installNotes: string[] = [];
+    const installedIds: string[] = [];
+    for (const id of missingIds) {
+      const installed = ensureFieldPathInContext(next, path, sourceContextId, id);
+      next = installed.doc;
+      if (installed.ok) installedIds.push(id);
+      else if (installed.reason === 'parent_missing') {
+        const label = contextsById.get(id)?.label ?? id;
+        installNotes.push(`${label}: grupo pai ausente nesta lista — use Alinhar com listagem antes de incluir.`);
+      } else if (installed.reason === 'source_missing') {
+        installNotes.push('Campo ausente na lista de origem; cópia cancelada para destinos novos.');
+      }
+    }
+    const allTargets = [...new Set([...targetIds, ...installedIds])];
     const books: FieldRename[] = [...pendingBooks];
     if (renameFrom && renameTo && renameFrom !== renameTo) {
-      const renamed = renameFieldOnCopies(next, renameFrom, field.name, sourceContextId, targetIds);
+      const renamed = renameFieldOnCopies(next, renameFrom, field.name, sourceContextId, allTargets);
       next = renamed.doc;
       for (const id of renamed.contextIds) books.push({ contextId: id, from: renameFrom, to: renameTo });
     }
-    const { doc, report } = copyFieldToContexts(next, sourceContextId, path, field, before, targetIds, {
+    const { doc, report } = copyFieldToContexts(next, sourceContextId, path, field, before, allTargets, {
       mode: options.forceReplace ? 'replace' : undefined,
     });
     if (books.length) confirmRenames(books);
     update(doc);
     setCopyPrompt(null);
-    setCopyReportText(formatCopyReport(report));
+    const summary = [formatCopyReport(report), ...installNotes].filter(Boolean).join('\n');
+    setCopyReportText(summary);
     setCopyReportOpen(true);
-    setNotice(`Cópia concluída: ${report.applied.length} lista(s) atualizada(s).`);
+    const appliedCount = report.applied.length;
+    setNotice(
+      appliedCount > 0
+        ? `Cópia concluída: ${appliedCount} lista(s) atualizada(s).${installNotes.length ? ` ${installNotes.length} inclusão(ões) não aplicada(s).` : ''}`
+        : installNotes.length
+          ? 'Nenhuma lista atualizada. Veja o resultado da cópia.'
+          : 'Nenhuma lista foi atualizada.',
+    );
   };
   const saveField = (field: SchemaField, scope: 'list' | 'copies' = 'list') => {
     if (!draft || !context) return;
@@ -394,8 +516,8 @@ function EditorPage() {
         if (!keys.length && !renamed && !structural) {
           setNotice('Nenhuma propriedade desta lista difere do que foi carregado.');
         } else {
-          const targets = listCopyTargetContexts(next, toPath, context.id);
-          if (!targets.length) {
+          const coverage = computeFieldCopyCoverage(next, toPath, context.id);
+          if (!coverage.candidates.length && !coverage.missing.length) {
             setNotice(`Alteração aplicada nesta lista. ${noCopyTargetsMessage}`);
           } else {
             setCopyPrompt({
@@ -498,8 +620,8 @@ function EditorPage() {
       setNotice('Nenhuma propriedade desta lista difere do que foi carregado.');
       return;
     }
-    const targets = listCopyTargetContexts(draft, selectedPath, context.id);
-    if (!targets.length) {
+    const coverage = computeFieldCopyCoverage(draft, selectedPath, context.id);
+    if (!coverage.candidates.length && !coverage.missing.length) {
       setNotice(noCopyTargetsMessage);
       return;
     }
@@ -512,20 +634,101 @@ function EditorPage() {
       renameTo: hasRename ? pending!.to : undefined,
     });
   };
+  const executeSaveProgram = async () => {
+    if (!draft || !loaded || draft.code !== code || loaded.code !== code) return;
+    const { confirmedRemovals, renames, baseChangeDate } = useProgramStore.getState();
+    setSaving(true);
+    try {
+      const body = clone(draft) as ProgramDocument & { schemaEditorMeta?: { confirmedRemovals: string[]; renames: FieldRename[] } };
+      body.schemaEditorMeta = { confirmedRemovals: [...confirmedRemovals], renames };
+      body.auditory = { ...(body.auditory ?? {}), changeDate: baseChangeDate !== undefined ? baseChangeDate : loaded.auditory?.changeDate };
+      await api(`/programs/${encodeURIComponent(code)}`, { method: 'PUT', body: JSON.stringify(body) });
+      const reloaded = await api<ProgramDocument>(`/programs/${encodeURIComponent(code)}`);
+      if (reloaded.code !== code) throw new Error(`O servidor retornou ${reloaded.code}, mas a rota solicita ${code}.`);
+      if (useProgramStore.getState().loaded?.code === code) {
+        saved(reloaded);
+        setProgram(reloaded);
+      }
+      setIssues([]);
+      setAppliedRemediations([]);
+      setFocusRemediationKey(null);
+      setEditorMessage('');
+      setNotice('Alterações salvas no MongoDB.');
+    } catch (e) {
+      const err = e as Error & { issues?: ValidationIssue[] };
+      if (err.issues) setIssues(err.issues);
+      setEditorMessage(pageError(e));
+    } finally {
+      setSaving(false);
+    }
+  };
   const saveProgram = async () => {
     if (inspectorJsonDirty) {
       setEditorMessage('Aplique ou descarte o JSON do campo selecionado (Aplicar nesta lista) antes de salvar no MongoDB.');
       return;
     }
     if (!draft || !loaded || draft.code !== code || loaded.code !== code) return;
-    const { confirmedRemovals, renames, baseChangeDate } = useProgramStore.getState(); const found = [...validateSaveGuardrails(draft, loaded, confirmedRemovals, renames), ...validateProgramContexts(draft, loaded, { prefixNonList: true, includeCopySync: true })]; setIssues(found); setEditorMessage(''); const saveBlockers = found.filter((issue) => isBlockingValidationIssue(issue)); if (saveBlockers.length) { setEditorMessage('Corrija os bloqueios abaixo antes de salvar.'); return; } setSaving(true); try { const body = clone(draft) as ProgramDocument & { schemaEditorMeta?: { confirmedRemovals: string[]; renames: FieldRename[] } }; body.schemaEditorMeta = { confirmedRemovals: [...confirmedRemovals], renames }; body.auditory = { ...(body.auditory ?? {}), changeDate: baseChangeDate !== undefined ? baseChangeDate : loaded.auditory?.changeDate }; await api(`/programs/${encodeURIComponent(code)}`, { method: 'PUT', body: JSON.stringify(body) }); const reloaded = await api<ProgramDocument>(`/programs/${encodeURIComponent(code)}`); if (reloaded.code !== code) throw new Error(`O servidor retornou ${reloaded.code}, mas a rota solicita ${code}.`); if (useProgramStore.getState().loaded?.code === code) { saved(reloaded); setProgram(reloaded); } setIssues([]); setAppliedRemediations([]); setFocusRemediationKey(null); setEditorMessage(''); setNotice('Alterações salvas no MongoDB.'); } catch (e) { const err = e as Error & { issues?: ValidationIssue[] }; if (err.issues) setIssues(err.issues); setEditorMessage(pageError(e)); } finally { setSaving(false); } };
+    const { confirmedRemovals, renames } = useProgramStore.getState();
+    const found = [
+      ...validateSaveGuardrails(draft, loaded, confirmedRemovals, renames),
+      ...validateProgramContexts(draft, loaded, { prefixNonList: true, includeCopySync: true }),
+    ];
+    setIssues(found);
+    setEditorMessage('');
+    const saveBlockers = found.filter((issue) => isBlockingValidationIssue(issue));
+    const effectiveBlockers = strictWarnings
+      ? [...saveBlockers, ...found.filter((issue) => issue.level === 'warning')]
+      : saveBlockers;
+    if (effectiveBlockers.length) {
+      setEditorMessage(strictWarnings ? 'Modo estrito: corrija bloqueios e avisos antes de salvar.' : 'Corrija os bloqueios abaixo antes de salvar.');
+      return;
+    }
+    const impact = detectSaveImpactSummary(loaded, draft);
+    if (impact.length > 0) {
+      setSaveImpactItems(impact);
+      setSaveImpactOpen(true);
+      return;
+    }
+    await executeSaveProgram();
+  };
   const addTab = () => { if (!draft || context?.kind !== 'action-form' || context.actionIndex === undefined) return; const codeValue = newTabCode.trim(); if (!/^[a-z][a-zA-Z0-9]*$/.test(codeValue)) { setEditorMessage('O código da aba deve começar com letra minúscula e conter letras e números.'); return; } if (catalog.some((tab) => tab.code === codeValue)) { setEditorMessage('Este código de aba já existe nesta ação.'); return; } const title = newTabTitle.trim() || codeValue; const entry = { code: codeValue, labels: [{ label: title, language: '916PT-BR' }] }; const next = clone(draft); const action = next.actions?.[context.actionIndex] as Record<string, unknown> | undefined; if (!action) return; const existing = Array.isArray(action.tabs) ? action.tabs as Array<{ code?: string }> : []; action.tabs = [...existing.filter((tab) => tab.code !== codeValue), entry]; update(next); setSlice(codeValue); setNewTabOpen(false); setNewTabCode(''); setNewTabTitle(''); setEditorMessage(''); };
-  const removeTab = () => { if (!draft || context?.kind !== 'action-form' || context.actionIndex === undefined || slice === '__outside' || slice === '__unmatched') return; if (allFields(currentFields).some((item) => (item.field.tabs ?? []).includes(slice))) { setEditorMessage('Mova os campos para outra aba antes de excluir esta aba.'); return; } const next = clone(draft); const action = next.actions?.[context.actionIndex] as Record<string, unknown> | undefined; if (!action || !Array.isArray(action.tabs)) return; action.tabs = (action.tabs as Array<{ code?: string }>).filter((tab) => tab.code !== slice); update(next); setSlice('__outside'); setEditorMessage(''); };
+  const removeTab = () => {
+    if (!draft || context?.kind !== 'action-form' || context.actionIndex === undefined || slice === '__outside' || slice === '__unmatched') return;
+    if (allFields(currentFields).some((item) => (item.field.tabs ?? []).includes(slice))) {
+      setEditorMessage('Mova os campos para outra aba antes de excluir esta aba.');
+      return;
+    }
+    setRemoveTabConfirmOpen(true);
+  };
+  const confirmRemoveTab = () => {
+    if (!draft || context?.kind !== 'action-form' || context.actionIndex === undefined) return;
+    const next = clone(draft);
+    const action = next.actions?.[context.actionIndex] as Record<string, unknown> | undefined;
+    if (!action || !Array.isArray(action.tabs)) return;
+    action.tabs = (action.tabs as Array<{ code?: string }>).filter((tab) => tab.code !== slice);
+    update(next);
+    setSlice('__outside');
+    setEditorMessage('');
+    setRemoveTabConfirmOpen(false);
+  };
+  const confirmSyncActions = () => {
+    if (!draft) return;
+    update(syncProgramActionsFromList(draft));
+    setSyncActionsOpen(false);
+    setNotice('formFields e SQL das ações sincronizados com a listagem (perfil DELETE restrito).');
+  };
+  const toggleStrictWarnings = () => {
+    setStrictWarnings((prev) => {
+      const next = !prev;
+      localStorage.setItem('schema-edit-strict-warnings', next ? '1' : '0');
+      return next;
+    });
+  };
   const saveLabel = () => { if (!draft) return; const next = clone(draft); const labels = next.labels ?? []; const idx = labels.findIndex(x => x.language === labelLang); if (idx >= 0) labels[idx] = { ...labels[idx], label }; else labels.push({ label, language: labelLang }); next.labels = labels; update(next); setLabelOpen(false); setNotice('Rótulo do programa atualizado no rascunho.'); };
   if (!connection?.ok) return <Navigate to="/conexao" replace />;
   if (busy) return <Shell><Box className="loading-state"><CircularProgress /><Typography>Carregando schema do programa {code}…</Typography></Box></Shell>;
   if (!draft || draft.code !== code || loaded?.code !== code) return <Shell><Box className="list-page"><Alert severity="error">{error || 'O programa carregado não corresponde à rota solicitada.'}</Alert><Typography color="text.secondary" mt={1}>Tentar novamente preserva o rascunho local deste código; não substitui suas alterações pela versão do servidor.</Typography><Stack direction="row" gap={1} mt={2} flexWrap="wrap"><Button variant="contained" onClick={() => { setError(''); setBusy(true); setLoadAttempt(x => x + 1); }}>Tentar novamente (preservar rascunho)</Button><Button color="error" variant="outlined" onClick={() => setDiscardReloadOpen(true)}>Descartar rascunho e recarregar do servidor…</Button><Button component={RouterLink} to="/programas">Voltar à lista</Button></Stack><Dialog open={discardReloadOpen} onClose={() => setDiscardReloadOpen(false)}><DialogTitle>Descartar rascunho de {code}?</DialogTitle><DialogContent><Alert severity="warning" sx={{ mb: 2 }}>Esta ação apagará permanentemente somente o rascunho local do código {code}. Depois, o programa será carregado novamente do servidor. Rascunhos de outros códigos serão preservados.</Alert><Typography>Confirme apenas se deseja perder as alterações locais ainda não salvas deste programa.</Typography></DialogContent><DialogActions><Button onClick={() => setDiscardReloadOpen(false)}>Cancelar</Button><Button color="error" variant="contained" onClick={() => { discardDraftForCode(code); setDiscardReloadOpen(false); setError(''); setBusy(true); setLoadAttempt(x => x + 1); }}>Descartar {code} e recarregar</Button></DialogActions></Dialog></Box></Shell>;
-  return <Shell><Box className="editor-page"><Box className="editor-heading"><Box><Breadcrumbs sx={{ mb: 1 }}><Link component={RouterLink} to="/programas" underline="hover" color="inherit" variant="body2">Programas</Link><Typography variant="body2" color="text.primary">{labelFor(draft)}</Typography></Breadcrumbs><Stack direction="row" alignItems="center" gap={1}><Typography variant="h5">{labelFor(draft)}</Typography>{dirty && <Chip size="small" label="Alterações não salvas" color="warning" variant="outlined" />}{displayBlocking.length > 0 && <Chip size="small" label={`${displayBlocking.length} bloqueio(s)`} color="error" variant="outlined" />}{validationWarnings.length > 0 && <Chip size="small" label={`${validationWarnings.length} aviso(s)`} color="info" variant="outlined" />}</Stack><Typography variant="body2" color="text.secondary" mt={.5}>Código <span className="mono">{draft.code}</span> · origem <span className="mono">{draft.sqlInstruction?.tableName}</span></Typography><Stack direction="row" gap={.5} mt={1} flexWrap="wrap"><Button size="small" onClick={() => setLabelOpen(true)}>Editar rótulo</Button>{context && context.id !== 'list' && <Button size="small" variant="outlined" onClick={alignWithList}>Alinhar com listagem</Button>}{fieldDrift.length > 0 && <Button size="small" color="inherit" onClick={() => setDriftOpen((x) => !x)}>{driftOpen ? 'Ocultar drift' : `Drift listagem × cópias (${fieldDrift.length})`}</Button>}{context?.kind === 'action-form' && <Button size="small" onClick={() => setNewTabOpen(true)}>Nova aba</Button>}{context?.kind === 'action-form' && slice !== '__outside' && slice !== '__unmatched' && <Button size="small" color="error" onClick={removeTab}>Excluir aba atual</Button>}</Stack></Box><Stack direction="row" gap={1} flexWrap="wrap" className="editor-actions"><Button startIcon={<HelpOutlineRounded />} variant="outlined" onClick={() => setDocsOpen(true)}>Ajuda</Button><Button startIcon={<VisibilityOutlined />} variant="outlined" onClick={() => setPreview((x) => !x)}>{preview ? 'Fechar prévia' : 'Pré-visualizar'}</Button><Button variant="outlined" onClick={() => { discard(); setAppliedRemediations([]); setFocusRemediationKey(null); setNotice('Rascunho descartado.'); }} disabled={!dirty}>Descartar</Button><Button variant="contained" startIcon={saving ? <CircularProgress size={16} color="inherit" /> : <SaveRounded />} onClick={saveProgram} disabled={saving || !dirty || inspectorJsonDirty || saveDisabledByValidation || draft.code !== code || loaded?.code !== code}>{saving ? 'Salvando…' : 'Salvar'}</Button></Stack></Box>
+  return <Shell><Box className="editor-page"><Box className="editor-heading"><Box><Breadcrumbs sx={{ mb: 1 }}><Link component={RouterLink} to="/programas" underline="hover" color="inherit" variant="body2">Programas</Link><Typography variant="body2" color="text.primary">{labelFor(draft)}</Typography></Breadcrumbs><Stack direction="row" alignItems="center" gap={1}><Typography variant="h5">{labelFor(draft)}</Typography>{dirty && <Chip size="small" label="Alterações não salvas" color="warning" variant="outlined" />}<Chip size="small" label={programComplexity === 'complex' ? 'Programa complexo' : 'Programa simples'} color={programComplexity === 'complex' ? 'secondary' : 'default'} variant="outlined" />{displayBlocking.length > 0 && <Chip size="small" label={`${displayBlocking.length} bloqueio(s)`} color="error" variant="outlined" />}{validationWarnings.length > 0 && !strictWarnings && <Chip size="small" label={`${validationWarnings.length} aviso(s)`} color="info" variant="outlined" />}</Stack><Typography variant="body2" color="text.secondary" mt={.5}>Código <span className="mono">{draft.code}</span> · origem <span className="mono">{draft.sqlInstruction?.tableName}</span></Typography><Stack direction="row" gap={.5} mt={1} flexWrap="wrap"><Button size="small" onClick={() => setLabelOpen(true)}>Editar rótulo</Button>{context && context.id !== 'list' && <Button size="small" variant="outlined" onClick={alignWithList}>Alinhar com listagem</Button>}{fieldDrift.length > 0 && <Button size="small" color="inherit" onClick={() => setDriftOpen((x) => !x)}>{driftOpen ? 'Ocultar drift' : `Drift listagem × cópias (${fieldDrift.length})`}</Button>}{context?.kind === 'action-form' && <Button size="small" onClick={() => setNewTabOpen(true)}>Nova aba</Button>}{context?.kind === 'action-form' && slice !== '__outside' && slice !== '__unmatched' && <Button size="small" color="error" onClick={removeTab}>Excluir aba atual</Button>}</Stack></Box><Stack direction="row" gap={1} flexWrap="wrap" className="editor-actions"><Button startIcon={<HelpOutlineRounded />} variant="outlined" onClick={() => setDocsOpen(true)}>Ajuda</Button><Button startIcon={<VisibilityOutlined />} variant="outlined" onClick={() => setPreview((x) => !x)}>{preview ? 'Fechar prévia' : 'Pré-visualizar'}</Button><Button variant="outlined" onClick={() => setSyncActionsOpen(true)} disabled={!draft}>Sincronizar ações</Button><Button variant={strictWarnings ? 'contained' : 'outlined'} color={strictWarnings ? 'warning' : 'inherit'} onClick={toggleStrictWarnings}>Modo estrito{strictWarnings ? ' (on)' : ''}</Button><Button variant="outlined" onClick={() => { discard(); setAppliedRemediations([]); setFocusRemediationKey(null); setNotice('Rascunho descartado.'); }} disabled={!dirty}>Descartar</Button><Button variant="contained" startIcon={saving ? <CircularProgress size={16} color="inherit" /> : <SaveRounded />} onClick={saveProgram} disabled={saving || !dirty || inspectorJsonDirty || saveDisabledByValidation || draft.code !== code || loaded?.code !== code}>{saving ? 'Salvando…' : 'Salvar'}</Button></Stack></Box>
     {driftOpen && fieldDrift.length > 0 && <Alert severity="info" className="editor-drift" onClose={() => setDriftOpen(false)}><Typography variant="subtitle2" mb={1}>Diferenças entre listagem e cópias (não bloqueiam o save)</Typography>{fieldDrift.slice(0, 12).map((item, i) => <Typography key={`${item.contextLabel}-${item.path}-${i}`} variant="body2"><span className="mono">{item.contextLabel}: {item.path}</span> — {item.message}</Typography>)}{fieldDrift.length > 12 && <Typography variant="caption" color="text.secondary">… e mais {fieldDrift.length - 12} diferença(s). Use “Alinhar com listagem” no contexto aberto.</Typography>}</Alert>}
     {(editorMessage || displayBlocking.length > 0 || !!saveBlockedHint || saveAttemptIssues.length > 0) && <Alert severity={saveBlockedHint && !editorMessage ? 'warning' : 'error'} className="editor-error" onClose={() => { setEditorMessage(''); setIssues([]); }}>{editorMessage || saveBlockedHint || (saveAttemptIssues.length > 0 && displayBlocking.length === 0 ? 'O servidor recusou o save. Veja os detalhes no centro de correções.' : 'Há bloqueios que impedem salvar no MongoDB.')}{displayBlocking.length > 0 && <Stack direction="row" gap={1} flexWrap="wrap" sx={{ mt: 1 }} alignItems="center"><Button size="small" variant="contained" color="inherit" onClick={() => openRemediations('blocking')}>Abrir centro de correções — bloqueios ({displayBlocking.length})</Button><Typography variant="caption" color="text.secondary">Bloqueios exigem correção antes do save. Lista atualizada a cada alteração no rascunho.</Typography></Stack>}{!displayBlocking.length && saveAttemptIssues.length > 0 && <Stack direction="row" gap={1} mt={1}><Button size="small" variant="outlined" onClick={() => openRemediations('blocking')}>Erros da última tentativa ({saveAttemptIssues.length})</Button></Stack>}</Alert>}
     {!editorMessage && validationWarnings.length > 0 && displayBlocking.length === 0 && (
@@ -539,8 +742,8 @@ function EditorPage() {
         </Button>
       </Alert>
     )}
-    <Box className="workbench"><Paper className="tree-panel" elevation={0}><Stack direction="row" justifyContent="space-between" alignItems="center" p={2}><Box><Typography variant="subtitle1" fontWeight={750}>{context?.label ?? 'Listas'}</Typography><Typography variant="caption" color="text.secondary">{context?.caption}</Typography></Box><Tooltip title="Criar campo"><IconButton color="primary" onClick={() => openNew(null)}><AddRounded /></IconButton></Tooltip></Stack><Divider /><ContextRail contexts={contexts} selectedId={context?.id} onSelect={(item) => { setContextId(item.id); if (item.kind === 'action-form' && draft && item.actionIndex !== undefined) setSlice(actionTabCatalog(draft, item.actionIndex)[0]?.code ?? '__outside'); else setSlice('__outside'); select(null); }} /><Divider />{context?.kind === 'action-form' && (catalog.length > 0 || unmatchedFields.length > 0) && <Tabs value={catalog.length ? (catalog.some((tab) => tab.code === slice) ? slice : '__outside') : (slice === '__unmatched' ? '__unmatched' : '__outside')} onChange={(_, value) => setSlice(String(value))} variant="scrollable" scrollButtons="auto" className="tab-strip">{catalog.map((tab) => <Tab key={tab.code} value={tab.code} label={tab.label} />)}{(catalog.length > 0 || unmatchedFields.length > 0) && <Tab value="__outside" label={catalog.length ? 'Fora das abas' : 'Formulário'} />}{unmatchedFields.length > 0 && <Tab value="__unmatched" label="Invisíveis na modal" />}</Tabs>}<Box p={1.25}><Stack direction="row" justifyContent="space-between" mb={1}><Typography variant="overline" color="text.secondary">{visibleAtTab.length} CAMPOS</Typography>{context?.kind === 'action-form' && <Button size="small" onClick={() => setNewTabOpen(true)}>Nova aba</Button>}</Stack><FieldTree fields={visibleAtTab} selected={selectedPath} onSelect={select} expanded={treeOpen} onToggle={toggleTree} onMove={(from, to) => context && update(moveField(draft, context.id, from, to))} /></Box><Divider sx={{ mt: 'auto' }} /><Stack direction="row" p={1.5} gap={1}><Button size="small" startIcon={<AddRounded />} onClick={() => openNew(null)}>Adicionar campo</Button>{selected && ['918OBJ', '918ARR_OBJ'].includes(selected.fieldtype) && <Button size="small" onClick={() => openNew(selectedPath)}>Adicionar filho</Button>}</Stack></Paper>
-      <Paper className="field-panel" elevation={0} sx={{ overflow: 'auto' }}>{selected && selectedPath ? <FieldInspector field={selected} path={selectedPath} siblingFields={selectedPath.includes('.') ? (readAtPath(currentFields, selectedPath.slice(0, selectedPath.lastIndexOf('.')))?.subFields ?? []) : currentFields} contextId={context?.id} contexts={contexts} issues={errors} shapeDrift={shapeDrift} remediationItems={fieldRemediationItems} appliedRecords={fieldAppliedRecords} appliedRemediationKeys={appliedRemediationKeys} focusRemediationKey={focusRemediationKey} onApplyRemediation={applyRemediationItem} lockIdentity={!!loaded && !!context && (!!readAtPath(readContextFields(loaded, context.id), selectedPath) || renames.some((rename) => rename.contextId === context.id && rename.to === selectedPath))} onEdit={() => openEdit(selectedPath)} onDelete={() => setDeleteInfo({ path: selectedPath, field: selected })} onAddChild={openNew} onSelect={select} onEditChild={openEdit} onDeleteChild={(childPath, child) => setDeleteInfo({ path: childPath, field: child })} onApply={applyFieldJson} onApplyCopies={applyCopies} onJsonDirtyChange={handleInspectorJsonDirty} /> : <Box className="no-selection"><Avatar className="no-selection-icon"><SettingsEthernetRounded /></Avatar><Typography variant="h6" mt={2}>Escolha um campo</Typography><Typography variant="body2" color="text.secondary" maxWidth={280} textAlign="center">Selecione um item na árvore para editar suas propriedades ou crie um novo campo.</Typography><Button startIcon={<AddRounded />} variant="outlined" sx={{ mt: 2 }} onClick={() => openNew(null)}>Criar campo</Button></Box>}</Paper></Box>
+    <Box className="workbench"><Paper className="tree-panel" elevation={0}><Stack direction="row" justifyContent="space-between" alignItems="center" p={2}><Box><Typography variant="subtitle1" fontWeight={750}>{context?.label ?? 'Listas'}</Typography><Typography variant="caption" color="text.secondary">{context?.caption}</Typography></Box><Tooltip title="Criar campo"><IconButton color="primary" onClick={() => openNew(null)}><AddRounded /></IconButton></Tooltip></Stack><Divider /><ContextRail contexts={contexts} selectedId={context?.id} onSelect={(item) => { setContextId(item.id); if (item.kind === 'action-form' && draft && item.actionIndex !== undefined) setSlice(actionTabCatalog(draft, item.actionIndex)[0]?.code ?? '__outside'); else setSlice('__outside'); select(null); }} /><Divider />{context?.kind === 'action-form' && (catalog.length > 0 || unmatchedFields.length > 0) && <Tabs value={catalog.length ? (catalog.some((tab) => tab.code === slice) ? slice : '__outside') : (slice === '__unmatched' ? '__unmatched' : '__outside')} onChange={(_, value) => setSlice(String(value))} variant="scrollable" scrollButtons="auto" className="tab-strip">{catalog.map((tab) => <Tab key={tab.code} value={tab.code} label={tab.label} />)}{(catalog.length > 0 || unmatchedFields.length > 0) && <Tab value="__outside" label={catalog.length ? 'Fora das abas' : 'Formulário'} />}{unmatchedFields.length > 0 && <Tab value="__unmatched" label="Invisíveis na modal" />}</Tabs>}<Box p={1.25}><Stack direction="row" justifyContent="space-between" mb={1}><Typography variant="overline" color="text.secondary">{visibleAtTab.length} CAMPOS</Typography>{context?.kind === 'action-form' && <Button size="small" onClick={() => setNewTabOpen(true)}>Nova aba</Button>}</Stack><FieldTree fields={visibleAtTab} selected={selectedPath} onSelect={select} expanded={treeOpen} onToggle={toggleTree} onMove={(from, to) => context && requestListMove(from, to)} /></Box><Divider sx={{ mt: 'auto' }} /><Stack direction="row" p={1.5} gap={1}><Button size="small" startIcon={<AddRounded />} onClick={() => openNew(null)}>Adicionar campo</Button>{selected && ['918OBJ', '918ARR_OBJ'].includes(selected.fieldtype) && <Button size="small" onClick={() => openNew(selectedPath)}>Adicionar filho</Button>}</Stack></Paper>
+      <Paper className="field-panel" elevation={0} sx={{ overflow: 'auto' }}>{selected && selectedPath ? <FieldInspector field={selected} path={selectedPath} siblingFields={selectedPath.includes('.') ? (readAtPath(currentFields, selectedPath.slice(0, selectedPath.lastIndexOf('.')))?.subFields ?? []) : currentFields} contextId={context?.id} contexts={contexts} issues={errors} shapeDrift={shapeDrift} remediationItems={fieldRemediationItems} appliedRecords={fieldAppliedRecords} appliedRemediationKeys={appliedRemediationKeys} focusRemediationKey={focusRemediationKey} onApplyRemediation={applyRemediationItem} lockIdentity={!!loaded && !!context && (!!readAtPath(readContextFields(loaded, context.id), selectedPath) || renames.some((rename) => rename.contextId === context.id && rename.to === selectedPath))} onEdit={() => openEdit(selectedPath)} onDelete={() => setDeleteInfo({ path: selectedPath, field: selected })} onAddChild={openNew} onSelect={select} onEditChild={openEdit} onDeleteChild={(childPath, child) => setDeleteInfo({ path: childPath, field: child })} onApply={applyFieldJson} onApplyCopies={applyCopies} onJsonDirtyChange={handleInspectorJsonDirty} program={draft} copyCoverage={fieldCopyCoverage} sourceContextLabel={context?.label} onAlignContext={(id) => { const ctx = contexts.find((c) => c.id === id); if (ctx) requestAlignWithList(id, ctx.label); }} /> : context?.kind === 'action-form' && context.actionIndex !== undefined ? <ActionShellPanel doc={draft} actionIndex={context.actionIndex} onApply={update} /> : <Box className="no-selection"><Avatar className="no-selection-icon"><SettingsEthernetRounded /></Avatar><Typography variant="h6" mt={2}>Escolha um campo</Typography><Typography variant="body2" color="text.secondary" maxWidth={280} textAlign="center">Selecione um item na árvore para editar suas propriedades ou crie um novo campo.</Typography><Button startIcon={<AddRounded />} variant="outlined" sx={{ mt: 2 }} onClick={() => openNew(null)}>Criar campo</Button></Box>}</Paper></Box>
     <Drawer
       anchor="right"
       variant="temporary"
@@ -589,6 +792,51 @@ function EditorPage() {
     </Drawer>
     <Stack direction="row" justifyContent="space-between" alignItems="center" className="readonly-meta"><Typography variant="caption" color="text.secondary">Somente leitura: _id, situationCode, type, process, finished, reviewed, tableName e tableJoins</Typography><Button size="small" component={RouterLink} to="/programas" startIcon={<ArrowBackRounded />}>Programas</Button></Stack>
     <DocsDrawer open={docsOpen} onClose={() => setDocsOpen(false)} />
+    <AlignConfirmDialog
+      open={!!alignConfirm}
+      contextLabel={alignConfirm?.label ?? ''}
+      impact={alignConfirm?.impact ?? null}
+      onCancel={() => setAlignConfirm(null)}
+      onConfirm={confirmAlignWithList}
+    />
+    <ListReorderConfirmDialog
+      open={!!listMovePending}
+      groups={listMovePending?.groups ?? []}
+      onCancel={() => setListMovePending(null)}
+      onConfirm={confirmListMove}
+    />
+    <SaveImpactDialog
+      open={saveImpactOpen}
+      items={saveImpactItems}
+      onCancel={() => setSaveImpactOpen(false)}
+      onConfirm={() => {
+        setSaveImpactOpen(false);
+        void executeSaveProgram();
+      }}
+    />
+    <Dialog open={syncActionsOpen} onClose={() => setSyncActionsOpen(false)}>
+      <DialogTitle>Sincronizar ações com a listagem?</DialogTitle>
+      <DialogContent>
+        <Alert severity="warning" sx={{ mb: 1 }}>
+          Atualiza <span className="mono">formFields</span> e campos SQL de todas as ações pelos <span className="mono">name</span> da listagem. Ações DELETE mantêm só campos já existentes.
+        </Alert>
+        <Typography variant="body2">Revise o drift e salve apenas após validar.</Typography>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={() => setSyncActionsOpen(false)}>Cancelar</Button>
+        <Button color="warning" variant="contained" onClick={confirmSyncActions}>Sincronizar</Button>
+      </DialogActions>
+    </Dialog>
+    <Dialog open={removeTabConfirmOpen} onClose={() => setRemoveTabConfirmOpen(false)}>
+      <DialogTitle>Excluir aba “{slice}”?</DialogTitle>
+      <DialogContent>
+        <Typography variant="body2">A aba será removida desta ação no rascunho.</Typography>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={() => setRemoveTabConfirmOpen(false)}>Cancelar</Button>
+        <Button color="error" variant="contained" onClick={confirmRemoveTab}>Excluir aba</Button>
+      </DialogActions>
+    </Dialog>
     <ValidationRemediationsDrawer
       open={remediationsOpen}
       onClose={() => setRemediationsOpen(false)}
@@ -598,6 +846,10 @@ function EditorPage() {
       contexts={contexts}
       appliedRecords={appliedRemediations}
       onApplyDoc={update}
+      onAlignContext={(id) => {
+        const ctx = contexts.find((c) => c.id === id);
+        if (ctx) requestAlignWithList(id, ctx.label);
+      }}
       onApplyItem={applyRemediationItem}
       onApplyMany={applyRemediationMany}
       onNavigate={(contextId, fieldPath, item) => {
@@ -635,7 +887,7 @@ function EditorPage() {
         setWizard({ open: true, path: resolved, parent: null });
       }}
     />
-    <FieldWizard open={wizard.open} onClose={() => setWizard({ open: false, path: null, parent: null })} initial={formInitial} existing={!!wizard.path && !!context && !!readAtPath(currentFields, wizard.path)} childMode={!!wizard.parent || !!wizard.path?.includes('.')} siblings={wizard.path ? wizard.path.includes('.') ? (readAtPath(currentFields, wizard.path.slice(0, wizard.path.lastIndexOf('.')))?.subFields ?? []) : currentFields : wizard.parent ? (readAtPath(currentFields, wizard.parent)?.subFields ?? []) : currentFields} tabs={catalog.map((tab) => tab.code)} allFieldPaths={allFields(currentFields)} contextFields={currentFields} fieldPath={wizard.path ?? wizard.parent ?? ''} onSave={saveField} />
+    <FieldWizard open={wizard.open} onClose={() => setWizard({ open: false, path: null, parent: null })} initial={formInitial} existing={!!wizard.path && !!context && !!readAtPath(currentFields, wizard.path)} childMode={!!wizard.parent || !!wizard.path?.includes('.')} siblings={wizard.path ? wizard.path.includes('.') ? (readAtPath(currentFields, wizard.path.slice(0, wizard.path.lastIndexOf('.')))?.subFields ?? []) : currentFields : wizard.parent ? (readAtPath(currentFields, wizard.parent)?.subFields ?? []) : currentFields} tabs={catalog.map((tab) => tab.code)} allFieldPaths={allFields(currentFields)} contextFields={currentFields} fieldPath={wizard.path ?? ''} wizardParent={wizard.parent} program={draft} contextId={context?.id} sourceContextLabel={context?.label} shapeDriftPaths={wizard.path ? wizardShapeDrift : []} onAlignContext={(id) => { const ctx = contexts.find((c) => c.id === id); if (ctx) requestAlignWithList(id, ctx.label); }} onSave={saveField} />
     <DeleteDialog open={!!deleteInfo} path={deleteInfo?.path ?? ''} field={deleteInfo?.field ?? null} hasCopies={deleteCopyCandidates.length > 0} onClose={() => setDeleteInfo(null)} onConfirm={handleDeleteConfirm} />
     <Dialog open={!!excludePrompt} onClose={() => setExcludePrompt(null)} fullWidth maxWidth="sm"><DialogTitle>Remover este campo em outras listas?</DialogTitle><DialogContent><Typography variant="body2" color="text.secondary" mb={2}>Só aparecem listas que já têm este campo no mesmo caminho ({excludePrompt?.path}). Todas começam desmarcadas.</Typography>{deleteCopyCandidates.map((item) => <FormControlLabel key={item.id} control={<Checkbox checked={excludeIds.includes(item.id)} onChange={(event) => setExcludeIds((current) => event.target.checked ? [...current, item.id] : current.filter((id) => id !== item.id))} />} label={`${item.label} (${item.path})`} />)}</DialogContent><DialogActions><Button onClick={() => setExcludePrompt(null)}>Cancelar</Button><Button onClick={() => excludePrompt && performDelete(excludePrompt.path, [])}>Só nesta lista</Button><Button color="error" variant="contained" disabled={!excludeIds.length || !excludePrompt} onClick={() => excludePrompt && performDelete(excludePrompt.path, excludeIds)}>Remover nas listas marcadas</Button></DialogActions></Dialog>
     <Dialog open={newTabOpen} onClose={() => setNewTabOpen(false)}><DialogTitle>Nova aba</DialogTitle><DialogContent><Stack spacing={2} pt={1}><TextField label="Código" value={newTabCode} onChange={(e) => setNewTabCode(e.target.value)} helperText="Comece com letra minúscula; use letras e números." /><TextField label="Título" value={newTabTitle} onChange={(e) => setNewTabTitle(e.target.value)} /></Stack></DialogContent><DialogActions><Button onClick={() => setNewTabOpen(false)}>Cancelar</Button><Button variant="contained" onClick={addTab}>Criar aba</Button></DialogActions></Dialog>
@@ -648,6 +900,8 @@ function EditorPage() {
         field={copyPrompt.field}
         before={copyPrompt.before}
         candidates={copyCandidates}
+        missing={copyMissingCandidates}
+        shapeDrift={copyPromptShapeDrift}
         sourceContextLabel={contexts.find((c) => c.id === copyPrompt.sourceContextId)?.label}
         onConfirm={confirmFieldCopy}
       />

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildProgramForSave,
   mergeFieldFromJson,
+  mergeFieldFromJsonResult,
   diffFieldTreePaths,
   mergeFieldsByName,
   mergeLabelsByLanguage,
@@ -297,6 +298,22 @@ describe('buildProgramForSave — listas independentes', () => {
     expect(saved.actions?.[1].formFields?.[0].alias).toBe('Excluir');
   });
 
+  it('persiste tabs da ação editadas no candidato', () => {
+    const original = base([field('code')]);
+    original.actions = [{
+      type: 'INSERT',
+      tabs: [{ code: 'general', labels: [{ language: '916PT-BR', label: 'Geral' }] }],
+      formFields: [field('code')],
+    }];
+    const candidate = structuredClone(original);
+    candidate.actions![0].tabs = [
+      { code: 'general', labels: [{ language: '916PT-BR', label: 'Geral' }] },
+      { code: 'extra', labels: [{ language: '916PT-BR', label: 'Extra' }] },
+    ];
+    const saved = buildProgramForSave(original, candidate, 'Schema Editor');
+    expect((saved.actions?.[0] as { tabs?: Array<{ code?: string }> }).tabs?.map((t) => t.code)).toEqual(['general', 'extra']);
+  });
+
   it('mantém chave fora da allowlist ao salvar o formulário da ação', () => {
     const original = base([field('code')]);
     original.actions = [{ type: 'INSERT', formFields: [field('code', '918TX', { vendorFlag: 'keep' })] }];
@@ -401,14 +418,12 @@ describe('mergeFieldsByName', () => {
     expect('dependsFrom' in result).toBe(false);
   });
 
-  it('apaga length e numberOfDecimals quando o candidato omite a chave', () => {
+  it('preserva length e numberOfDecimals quando o candidato omite a chave', () => {
     const original = [field('qty', '918CKB', { length: 50, numberOfDecimals: 4 })];
     const edited = [field('qty', '918CKB')];
     const result = mergeFieldsByName(original, edited)[0];
-    expect(result.length).toBeUndefined();
-    expect(result.numberOfDecimals).toBeUndefined();
-    expect('length' in result).toBe(false);
-    expect('numberOfDecimals' in result).toBe(false);
+    expect(result.length).toBe(50);
+    expect(result.numberOfDecimals).toBe(4);
   });
 
   it('apaga length e numberOfDecimals quando o candidato envia null', () => {
@@ -421,15 +436,14 @@ describe('mergeFieldsByName', () => {
 
   it('aplica o JSON no campo canônico e preserva chave desconhecida', () => {
     const current = field('clientId', '918TX', { defaultValue: 'abc', dependsFrom: { field: 'enabled', value: 'true' }, customMask: '99', mask: 'CPF', subFields: [field('keep')] });
-    const { field: next, removedChildPaths } = mergeFieldFromJson(current, { name: 'outro', fieldtype: '918NR', alias: 'Client ID', mask: 'CUSTOM', defaultValue: 'mudou' }, true);
+    const { field: next, removedChildPaths } = mergeFieldFromJson(current, { alias: 'Client ID', mask: 'CUSTOM' }, true);
     expect(next.name).toBe('clientId');
     expect(next.fieldtype).toBe('918TX');
     expect(next.alias).toBe('Client ID');
     expect(next.defaultValue).toBe('abc');
     expect(next.mask).toBeUndefined();
     expect(next.customMask).toBeUndefined();
-    expect(next.dependsFrom).toBeUndefined();
-    expect('dependsFrom' in next).toBe(false);
+    expect(next.dependsFrom).toEqual({ field: 'enabled', value: 'true' });
     expect(next.subFields?.map((child) => child.name)).toEqual(['keep']);
     expect(removedChildPaths).toEqual([]);
   });
@@ -443,30 +457,89 @@ describe('mergeFieldsByName', () => {
     expect(kept.removedChildPaths).toEqual([]);
   });
 
-  it('remove lookupQuery legado do merge quando o candidato omite a chave', () => {
-    const original = [
-      field('campaigns', '918ARR_OBJ', {
-        lookupQuery: 'SELECT 1',
-        subFields: [
-          field('campaignname', '918TX', { lookupQuery: 'SELECT 1' }),
-          field('campaignid', '918LKB', { list: [], lookupQuery: 'SELECT _id, name FROM campaigns' }),
-        ],
-      }),
-    ];
-    const edited = [
-      field('campaigns', '918ARR_OBJ', {
-        subFields: [
-          field('campaignname', '918TX', { length: 255 }),
-          field('campaignid', '918LKB', { list: [], lookupQuery: 'SELECT _id, name FROM campaigns' }),
-        ],
-      }),
-    ];
+  it('preserva lookupQuery no merge quando o candidato omite a chave', () => {
+    const original = [field('campaignid', '918LKB', { list: [], lookupQuery: 'SELECT _id, name FROM campaigns' })];
+    const edited = [field('campaignid', '918LKB', { alias: 'Campanha' })];
+    const merged = mergeFieldsByName(original, edited)[0];
+    expect(merged.lookupQuery).toBe('SELECT _id, name FROM campaigns');
+  });
+
+  it('remove lookupQuery no merge com null explícito', () => {
+    const original = [field('code', '918LKB', { lookupQuery: 'SELECT 1', list: [] })];
+    const edited = [field('code', '918LKB', { lookupQuery: null, list: [] })];
     const merged = mergeFieldsByName(original, edited)[0];
     expect(merged.lookupQuery).toBeUndefined();
-    expect('lookupQuery' in merged).toBe(false);
-    const nameField = merged.subFields?.find((x) => x.name === 'campaignname');
-    expect(nameField?.lookupQuery).toBeUndefined();
-    expect(merged.subFields?.find((x) => x.name === 'campaignid')?.lookupQuery).toBe('SELECT _id, name FROM campaigns');
+  });
+
+  it('bloqueia subFields em patch com lockIdentity quando o tipo não é container', () => {
+    const current = field('loyaltyMultiplierCount', '918NR');
+    const incoming = {
+      name: 'loyaltyMultiplierCount',
+      fieldtype: '918OBJ',
+      dependsFrom: { field: 'type', value: 'loyalty' },
+      subFields: [field('enabledLoyaltyMultiplierCountGroup', '918BL'), field('loyaltyMultiplierCount', '918NR')],
+    };
+    const blocked = mergeFieldFromJsonResult(current, incoming, { lockIdentity: true, mode: 'patch' });
+    expect(blocked.ok).toBe(false);
+    if (!blocked.ok) expect(blocked.code).toBe('LOCKED_FIELDTYPE');
+    const renamed = mergeFieldFromJsonResult(
+      current,
+      { name: 'loyaltyMultiplierCountGroup', fieldtype: '918OBJ', subFields: [] },
+      { lockIdentity: true, mode: 'patch' },
+    );
+    expect(renamed.ok).toBe(false);
+    if (!renamed.ok) expect(renamed.code).toBe('LOCKED_RENAME');
+    expect(() => mergeFieldFromJson(current, incoming, true)).toThrow();
+  });
+
+  it('substituição estrutural NR→OBJ com mesmo name aplica subFields', () => {
+    const current = field('loyaltyMultiplierCount', '918NR');
+    const incoming = {
+      name: 'loyaltyMultiplierCount',
+      fieldtype: '918OBJ',
+      alias: 'Multiplicador de Pontos',
+      dependsFrom: { field: 'type', value: 'loyalty' },
+      subFields: [
+        field('enabledLoyaltyMultiplierCountGroup', '918BL', {
+          list: [
+            { id: 'S', description: 'checked' },
+            { id: 'N', description: 'unchecked' },
+          ],
+        }),
+        field('loyaltyMultiplierCount', '918NR', { dependsFrom: { field: 'enabledLoyaltyMultiplierCountGroup', value: 'true' } }),
+      ],
+    };
+    const result = mergeFieldFromJsonResult(current, incoming, { lockIdentity: true, mode: 'structural' });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.field.name).toBe('loyaltyMultiplierCount');
+      expect(result.field.fieldtype).toBe('918OBJ');
+      expect(result.field.subFields?.map((c) => c.name)).toEqual(['enabledLoyaltyMultiplierCountGroup', 'loyaltyMultiplierCount']);
+    }
+  });
+
+  it('structural com lockIdentity rejeita rename no JSON', () => {
+    const current = field('loyaltyMultiplierCount', '918NR');
+    const result = mergeFieldFromJsonResult(
+      current,
+      { name: 'loyaltyMultiplierCountGroup', fieldtype: '918OBJ', subFields: [field('child', '918TX')] },
+      { lockIdentity: true, mode: 'structural' },
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.code).toBe('STRUCTURAL_NAME_MISMATCH');
+  });
+
+  it('mescla filho por name no JSON preservando chave desconhecida', () => {
+    const child = field('detail', '918TX', { alias: 'Old' }) as SchemaField & { legacyCode?: string };
+    child.legacyCode = 'keep';
+    const current = field('msal', '918OBJ', { subFields: [child] });
+    const result = mergeFieldFromJsonResult(current, { subFields: [field('detail', '918TX', { alias: 'New' })] }, { lockIdentity: true, mode: 'patch' });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      const merged = result.field.subFields?.find((c) => c.name === 'detail') as SchemaField & { legacyCode?: string };
+      expect(merged?.alias).toBe('New');
+      expect(merged?.legacyCode).toBe('keep');
+    }
   });
 
   it('mergeFieldFromJson omite lookupQuery do JSON e limpa em TX / ARR_OBJ', () => {
@@ -501,6 +574,16 @@ describe('validateSaveGuardrails', () => {
     const candidate = base([field('keep')]);
     expect(validateSaveGuardrails(candidate, original).some((x) => x.message.includes('drop'))).toBe(true);
   });
+  it('bloqueia perda silenciosa de lookupQuery em formFields da ação', () => {
+    const original = base([field('code')]);
+    original.actions = [{ type: 'INSERT', formFields: [field('program', '918LKB', { list: [], lookupQuery: 'SELECT 1' })] }];
+    const candidate = structuredClone(original);
+    const form = candidate.actions![0].formFields![0];
+    delete form.lookupQuery;
+    const issues = validateSaveGuardrails(candidate, original);
+    expect(issues.some((x) => x.path.includes('lookupQuery'))).toBe(true);
+  });
+
   it('aceita remoção confirmada', () => {
     const original = base([field('keep'), field('drop')]);
     const candidate = base([field('keep')]);
@@ -614,7 +697,7 @@ describe('buildProgramForSave', () => {
     expect(saved.sqlInstruction?.tabs).toBeUndefined();
   });
 
-  it('remove length inválido do formulário de ação quando o candidato omite a chave', () => {
+  it('preserva length legado no formulário de ação quando o candidato omite a chave', () => {
     const original: ProgramDocument = {
       code: 'P',
       sqlInstruction: { fields: [field('title')] },
@@ -632,8 +715,7 @@ describe('buildProgramForSave', () => {
     };
     const saved = buildProgramForSave(original, candidate, 'Schema Editor');
     const formField = saved.actions![0].formFields![0] as SchemaField;
-    expect(formField.length).toBeUndefined();
-    expect('length' in formField).toBe(false);
+    expect(formField.length).toBe(50);
   });
 });
 
