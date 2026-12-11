@@ -985,11 +985,20 @@ export type {
 
 export {
   alignContextFieldsFromList,
+  computeAlignDriftPreview,
   computeAlignImpact,
   detectContextFieldDrift,
   detectProgramFieldDrift,
+  ensureFieldPathsFromList,
+  summarizeProgramDriftByContext,
 } from './field-drift.js';
-export type { AlignImpact, FieldDriftItem } from './field-drift.js';
+export type {
+  AlignContextOptions,
+  AlignDriftPreview,
+  AlignImpact,
+  ContextDriftSummary,
+  FieldDriftItem,
+} from './field-drift.js';
 
 export { syncProfileForContextKind } from './field-order.js';
 

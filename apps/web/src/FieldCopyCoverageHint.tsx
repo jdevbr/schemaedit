@@ -7,7 +7,7 @@ type Props = {
   missing: EditorContext[];
   sourceContextLabel?: string;
   shapeDrift?: FieldShapeDrift[];
-  onAlignContext?: (contextId: string) => void;
+  onAlignContext?: (contextId: string, fieldPath: string) => void;
   /** Esconde parágrafos longos no wizard. */
   compact?: boolean;
 };
@@ -53,7 +53,7 @@ export function FieldCopyCoverageHint({
                   {ctx.label}
                 </Typography>
                 {onAlignContext && (
-                  <Button size="small" onClick={() => onAlignContext(ctx.id)}>
+                  <Button size="small" onClick={() => onAlignContext(ctx.id, fieldPath)}>
                     Alinhar
                   </Button>
                 )}

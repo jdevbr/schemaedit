@@ -56,7 +56,7 @@ type Props = {
   program?: ProgramDocument;
   copyCoverage?: FieldCopyCoverage | null;
   sourceContextLabel?: string;
-  onAlignContext?: (contextId: string) => void;
+  onAlignContext?: (contextId: string, fieldPath: string) => void;
 };
 
 const container = (field: SchemaField) => ['918OBJ', '918ARR_OBJ'].includes(field.fieldtype);

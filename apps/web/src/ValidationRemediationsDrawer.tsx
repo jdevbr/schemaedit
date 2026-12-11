@@ -59,11 +59,12 @@ type Props = {
   contexts: EditorContext[];
   appliedRecords: AppliedRemediationRecord[];
   onApplyDoc: (next: ProgramDocument) => void;
-  onAlignContext?: (contextId: string) => void;
+  onAlignContext?: (contextId: string, fieldPath: string) => void;
   onApplyItem: (item: RemediationItem) => void;
   onApplyMany?: (items: RemediationItem[]) => void;
   onNavigate: (contextId: string, fieldPath: string, item?: RemediationItem) => void;
   onEditField: (contextId: string, fieldPath: string) => void;
+  onOpenParityHub?: () => void;
 };
 
 function formatRemediationValue(value: unknown): string {
@@ -232,8 +233,8 @@ function DriftDetailModal({
       <DialogTitle>Diferenças listagem × cópia</DialogTitle>
       <DialogContent dividers>
         <Alert severity="info" sx={{ mb: 2 }}>
-          Somente leitura. Corrigir drift campo a campo no editor ou use “Alinhar com listagem” no contexto
-          desejado (substitui a árvore inteira da cópia).
+          Use <strong>Gerenciar paridade</strong> no centro de correções para alinhar cada contexto com o mesmo fluxo
+          do editor (remoções, inclusões, subárvore).
         </Alert>
         {[...grouped.entries()].map(([contextLabel, groupItems]) => (
           <Accordion key={contextLabel} defaultExpanded={grouped.size <= 4} disableGutters sx={{ mb: 1 }}>
@@ -419,6 +420,7 @@ export function ValidationRemediationsDrawer({
   onApplyMany,
   onNavigate,
   onEditField,
+  onOpenParityHub,
 }: Props) {
   const [tab, setTab] = useState(0);
   const [filter, setFilter] = useState('');
@@ -663,7 +665,7 @@ export function ValidationRemediationsDrawer({
                         {ctx && ctx.contextId !== 'list' && (
                           <Button
                             size="small"
-                            onClick={() => onAlignContext?.(ctx.contextId)}
+                            onClick={() => onAlignContext?.(ctx.contextId, '')}
                             disabled={!onAlignContext}
                           >
                             Alinhar com listagem
@@ -737,11 +739,18 @@ export function ValidationRemediationsDrawer({
                 <Alert severity="info" sx={{ flex: 1 }}>
                   Drift não bloqueia o save; use para comparar listagem × cópia.
                 </Alert>
-                {drift.length > 0 && (
-                  <Button size="small" variant="outlined" onClick={() => setDriftModalOpen(true)}>
-                    Ver detalhes ({drift.length})
-                  </Button>
-                )}
+                <Stack direction="row" gap={1} flexWrap="wrap">
+                  {onOpenParityHub && (
+                    <Button size="small" variant="contained" onClick={onOpenParityHub}>
+                      Gerenciar paridade
+                    </Button>
+                  )}
+                  {drift.length > 0 && (
+                    <Button size="small" variant="outlined" onClick={() => setDriftModalOpen(true)}>
+                      Ver detalhes ({drift.length})
+                    </Button>
+                  )}
+                </Stack>
               </Stack>
               {drift.slice(0, 100).map((item: FieldDriftItem, i) => (
                 <Typography key={`${item.contextLabel}-${item.path}-${i}`} variant="body2">

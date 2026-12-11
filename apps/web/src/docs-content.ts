@@ -72,11 +72,11 @@ disableIfOrigins — o Admin compara a string inteira com programOriginCode (nã
     body: `· Aplicar nesta lista / Aplicar nas cópias — escolha as listas (checkboxes). Por padrão copia propriedades leves (alias, modos, dependsFrom, list…). Mudança de tipo ou filhos exige substituição completa do nó.
 · Relatório após copiar — mostra listas atualizadas e ignoradas (caminho ausente, nada a propagar).
 · Arrastar na árvore — reordena irmãos no contexto aberto. Na listagem (canônica), a mesma ordem propaga para formFields das ações, sqlInstruction dos passos e abas de página (só campos que já existem em cada cópia; propriedades específicas da cópia são preservadas).
-· Alinhar com listagem — atualiza só campos com o mesmo name na listagem e no contexto aberto; remove os que existem só na cópia; não adiciona campos novos da listagem. Diálogo de confirmação lista remoções. Passos SQL usam perfil de gravação.
+· Alinhar com listagem — diálogo com o que será atualizado (drift), remoções opcionais (desmarque para preservar campos só na cópia), inclusões da listagem quando o pai já existir, e opção de alinhar só a subárvore do campo selecionado. Remoções confirmadas entram nos guardrails do Salvar. Passos SQL usam perfil de gravação.
 · Trecho JSON — omitir uma chave preserva o valor gravado; use null explícito para limpar dependsFrom, list, lookupQuery, etc.
-· Drift listagem × cópias — relatório informativo (alias, modos, dependsFrom, fieldtype, lookupQuery, tabs); não bloqueia salvar.
-· Sincronizar ações — propaga names da listagem para formFields e SQL (DELETE restrito).
-· Modo estrito — avisos de cópia passam a bloquear o Salvar.
+· Paridade / sincronizar — hub único com drift agrupado por contexto, Alinhar por lista e atalho para sincronizar todas as ações (não altera abas de página).
+· Drift listagem × cópias — mesmo hub (chip no título quando há diferenças); não bloqueia salvar.
+· Modo estrito — botão no topo abre explicação; com o switch ligado, avisos de cópia (alias/modos) bloqueiam o Salvar até corrigir ou alinhar.
 · Reordenar na listagem — pode remover campos só nas cópias; confirme no diálogo.
 · Salvar — revisão de impacto quando lookup/depends/list/tipo mudam.
 · Renomear reescreve dependsFrom nesta lista (rewriteDependsFrom).
