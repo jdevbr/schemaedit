@@ -31,7 +31,16 @@ const ISSUE_PROPERTY_SUFFIXES = [
   'grid',
 ] as const;
 
-export type RemediationFixKind = 'set_property' | 'normalize_dependsFrom' | 'navigate_only';
+export type RemediationFixKind =
+  | 'set_property'
+  | 'normalize_dependsFrom'
+  | 'navigate_only'
+  | 'confirm_removal';
+
+/** Guardrail de save: path removido vs. programa carregado sem `confirmedRemovals`. */
+export function isImplicitFieldRemovalGuardrail(message: string): boolean {
+  return message.includes('sumiu') && message.includes('sem exclusão confirmada');
+}
 
 export type SplitIssueFieldPathResult = {
   fieldPath: string;
@@ -152,8 +161,8 @@ export function parseIssueContext(
   issuePath: string,
   contexts: EditorContext[],
 ): { contextId: string; contextLabel: string; relativePath: string } {
-  const sorted = [...contexts].sort((a, b) => b.label.length - a.label.length);
-  for (const ctx of sorted) {
+  const sortedByLabel = [...contexts].sort((a, b) => b.label.length - a.label.length);
+  for (const ctx of sortedByLabel) {
     const prefix = `${ctx.label}: `;
     if (issuePath.startsWith(prefix)) {
       return {
@@ -162,6 +171,30 @@ export function parseIssueContext(
         relativePath: issuePath.slice(prefix.length),
       };
     }
+  }
+  const listPrefix = 'sqlInstruction.fields.';
+  if (issuePath.startsWith(listPrefix)) {
+    const list = contexts.find((c) => c.id === 'list');
+    return {
+      contextId: 'list',
+      contextLabel: list?.label ?? 'Listagem',
+      relativePath: issuePath.slice(listPrefix.length),
+    };
+  }
+  const sortedById = [...contexts].sort((a, b) => b.id.length - a.id.length);
+  for (const ctx of sortedById) {
+    const prefix = `${ctx.id}.`;
+    if (issuePath.startsWith(prefix)) {
+      return {
+        contextId: ctx.id,
+        contextLabel: ctx.label,
+        relativePath: issuePath.slice(prefix.length),
+      };
+    }
+  }
+  const bare = contexts.find((c) => c.id === issuePath);
+  if (bare) {
+    return { contextId: bare.id, contextLabel: bare.label, relativePath: '' };
   }
   const list = contexts.find((c) => c.id === 'list');
   return {
@@ -388,6 +421,25 @@ export function buildRemediationPlan(
       });
     }
 
+    if (isImplicitFieldRemovalGuardrail(issue.message) && fieldPath) {
+      return {
+        issue,
+        contextId,
+        contextLabel,
+        mongoHint: ctx?.path ?? 'sqlInstruction.fields',
+        fieldPath,
+        property,
+        listOptionIndex,
+        listOptionProperty,
+        currentValue,
+        suggested,
+        suggestedSource,
+        canAutoFix: true,
+        fixKind: 'confirm_removal',
+        blocksSave,
+      };
+    }
+
     return finalizeCanAutoFix(doc, {
       issue,
       contextId,
@@ -408,7 +460,7 @@ export function buildRemediationPlan(
 }
 
 export function applyRemediationItem(doc: ProgramDocument, item: RemediationItem): ProgramDocument {
-  if (!item.canAutoFix || item.fieldPath === '') return doc;
+  if (!item.canAutoFix || item.fieldPath === '' || item.fixKind === 'confirm_removal') return doc;
   return setFieldPropertyAtContext(doc, item.contextId, item.fieldPath, item.property, item.suggested);
 }
 

@@ -45,6 +45,23 @@ function removalPathsUnder(fields: SchemaField[], path: string): string[] {
 }
 
 /** Chaves de `confirmedRemovals` para paths removidos em um contexto (inclui descendentes). */
+/** Chaves de remoção confirmada após substituir um nó (paths que existiam no baseline e sumiram na cópia). */
+export function removalKeysAfterSubtreeReplace(
+  loaded: ProgramDocument,
+  candidate: ProgramDocument,
+  contextId: string,
+  rootPath: string,
+): string[] {
+  const prior = readContextFields(loaded, contextId);
+  const next = readContextFields(candidate, contextId);
+  const priorUnder = collectFieldPaths(prior).filter(
+    (p) => p === rootPath || p.startsWith(`${rootPath}.`),
+  );
+  const nextSet = new Set(collectFieldPaths(next));
+  const removed = priorUnder.filter((p) => !nextSet.has(p));
+  return removalKeysForRemovedPaths(contextId, prior, removed);
+}
+
 export function removalKeysForRemovedPaths(
   contextId: string,
   fieldsBefore: SchemaField[],

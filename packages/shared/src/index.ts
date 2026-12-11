@@ -969,6 +969,7 @@ export {
   buildRemediationPlan,
   bulkApplyRemediation,
   remediationSuggestedEqualsCurrent,
+  isImplicitFieldRemovalGuardrail,
   issueRelatesToFieldPath,
   parseIssueContext,
   remediationItemKey,
@@ -1009,6 +1010,7 @@ export {
   detectSaveImpactSummary,
   diffPropagationRemovals,
   fieldParityAcrossContexts,
+  removalKeysAfterSubtreeReplace,
   removalKeysForRemovedPaths,
   syncProgramActionsFromList,
 } from './program-safety.js';

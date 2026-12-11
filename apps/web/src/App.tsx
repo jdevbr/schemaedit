@@ -41,6 +41,7 @@ import {
   ensureFieldPathsFromList,
   computeListMovePropagationImpact,
   detectSaveImpactSummary,
+  removalKeysAfterSubtreeReplace,
   removalKeysForRemovedPaths,
   syncProgramActionsFromList,
   type AlignImpact,
@@ -494,6 +495,16 @@ function EditorPage() {
       mode: options.forceReplace ? 'replace' : undefined,
     });
     if (books.length) confirmRenames(books);
+    if (loaded && report.applied.length) {
+      const removalKeys = [
+        ...new Set(
+          report.applied.flatMap((entry) =>
+            removalKeysAfterSubtreeReplace(loaded, doc, entry.contextId, path),
+          ),
+        ),
+      ];
+      if (removalKeys.length) confirmRemovals(removalKeys);
+    }
     update(doc);
     setCopyPrompt(null);
     const summary = [formatCopyReport(report), ...installNotes].filter(Boolean).join('\n');
@@ -940,6 +951,14 @@ function EditorPage() {
       onOpenParityHub={() => {
         setRemediationsOpen(false);
         setParityOpen(true);
+      }}
+      onConfirmRemoval={(removalContextId, fieldPath) => {
+        if (!draft) return;
+        const fields = readContextFields(draft, removalContextId);
+        confirmRemovalForContext(removalContextId, fields, fieldPath);
+        setIssues([]);
+        setEditorMessage('');
+        setNotice('Remoção registrada para o fluxo de Salvar. Se o bloqueio persistir, recarregue o centro de correções.');
       }}
     />
     <FieldWizard open={wizard.open} onClose={() => setWizard({ open: false, path: null, parent: null })} initial={formInitial} existing={!!wizard.path && !!context && !!readAtPath(currentFields, wizard.path)} childMode={!!wizard.parent || !!wizard.path?.includes('.')} siblings={wizard.path ? wizard.path.includes('.') ? (readAtPath(currentFields, wizard.path.slice(0, wizard.path.lastIndexOf('.')))?.subFields ?? []) : currentFields : wizard.parent ? (readAtPath(currentFields, wizard.parent)?.subFields ?? []) : currentFields} tabs={catalog.map((tab) => tab.code)} allFieldPaths={allFields(currentFields)} contextFields={currentFields} fieldPath={wizard.path ?? ''} wizardParent={wizard.parent} program={draft} contextId={context?.id} sourceContextLabel={context?.label} shapeDriftPaths={wizard.path ? wizardShapeDrift : []} onAlignContext={(id, fieldPath) => { const ctx = contexts.find((c) => c.id === id); if (ctx) requestAlignWithList(id, ctx.label, fieldPath || null); }} onSave={saveField} />

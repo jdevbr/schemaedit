@@ -107,6 +107,52 @@ describe('remediation', () => {
     expect(parsed.relativePath).toBe('code.alias');
   });
 
+  it('parseIssueContext entende path de guardrail contextId.campo', () => {
+    const doc: ProgramDocument = {
+      code: 'P',
+      sqlInstruction: { tableName: 'p', fields: [f('x')] },
+      actions: [{ type: 'INSERT', labels: [{ label: 'Inserir', language: '916PT-BR' }], formFields: [] }],
+    };
+    const contexts = listEditorContexts(doc);
+    const insert = contexts.find((c) => c.kind === 'action-form');
+    if (!insert) throw new Error('missing context');
+    const parsed = parseIssueContext(`${insert.id}.listAwards.award`, contexts);
+    expect(parsed.contextId).toBe(insert.id);
+    expect(parsed.relativePath).toBe('listAwards.award');
+  });
+
+  it('parseIssueContext entende sqlInstruction.fields para listagem', () => {
+    const doc: ProgramDocument = {
+      code: 'P',
+      sqlInstruction: { tableName: 'p', fields: [f('code')] },
+    };
+    const contexts = listEditorContexts(doc);
+    const parsed = parseIssueContext('sqlInstruction.fields.code', contexts);
+    expect(parsed.contextId).toBe('list');
+    expect(parsed.relativePath).toBe('code');
+  });
+
+  it('buildRemediationPlan marca guardrail de remoção implícita', () => {
+    const doc: ProgramDocument = {
+      code: 'P',
+      sqlInstruction: { tableName: 'p', fields: [f('a')] },
+      actions: [{ type: 'INSERT', formFields: [f('a')] }],
+    };
+    const contexts = listEditorContexts(doc);
+    const form = contexts.find((c) => c.kind === 'action-form')!;
+    const issues = [
+      {
+        path: `${form.id}.child`,
+        message: 'O campo “child” sumiu de Inserir (actions[0].formFields) sem exclusão confirmada.',
+      },
+    ];
+    const plan = buildRemediationPlan(doc, issues);
+    expect(plan[0]?.contextId).toBe(form.id);
+    expect(plan[0]?.fieldPath).toBe('child');
+    expect(plan[0]?.fixKind).toBe('confirm_removal');
+    expect(plan[0]?.canAutoFix).toBe(true);
+  });
+
   it('sugere alias da listagem para cópia na ação', () => {
     const doc: ProgramDocument = {
       code: 'P',

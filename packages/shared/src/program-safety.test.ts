@@ -3,6 +3,7 @@ import type { ProgramDocument, SchemaField } from './index.js';
 import {
   assessProgramComplexity,
   computeListMovePropagationImpact,
+  removalKeysAfterSubtreeReplace,
   removalKeysForRemovedPaths,
   syncProgramActionsFromList,
 } from './program-safety.js';
@@ -12,6 +13,31 @@ const field = (name: string, extras: Record<string, unknown> = {}): SchemaField 
   ({ name, alias: name, fieldtype: '918TX', required: false, insertmode: '919LE', editmode: '919LE', ...extras });
 
 describe('program-safety', () => {
+  it('removalKeysAfterSubtreeReplace detecta filhos removidos na cópia', () => {
+    const loaded: ProgramDocument = {
+      code: 'P',
+      sqlInstruction: { fields: [] },
+      actions: [
+        {
+          type: 'INSERT',
+          formFields: [
+            field('listAwards', {
+              fieldtype: '918OBJ',
+              subFields: [field('award')],
+            }),
+          ],
+        },
+      ],
+    };
+    const candidate = structuredClone(loaded);
+    candidate.actions![0].formFields = [
+      field('listAwards', { fieldtype: '918OBJ', subFields: [] }),
+    ];
+    const keys = removalKeysAfterSubtreeReplace(loaded, candidate, 'action:0:form', 'listAwards');
+    expect(keys).toContain('action:0:form::listAwards.award');
+    expect(validateSaveGuardrails(candidate, loaded, new Set(keys))).toHaveLength(0);
+  });
+
   it('removalKeysForRemovedPaths inclui descendentes', () => {
     const tree = [field('g', { fieldtype: '918OBJ', subFields: [field('child')] })];
     const keys = removalKeysForRemovedPaths('action:0:form', tree, ['g']);

@@ -65,6 +65,8 @@ type Props = {
   onNavigate: (contextId: string, fieldPath: string, item?: RemediationItem) => void;
   onEditField: (contextId: string, fieldPath: string) => void;
   onOpenParityHub?: () => void;
+  /** Registra remoção intencional vs. programa carregado (guardrails de save). */
+  onConfirmRemoval?: (contextId: string, fieldPath: string) => void;
 };
 
 function formatRemediationValue(value: unknown): string {
@@ -284,6 +286,7 @@ function RemediationRow({
   onNavigate,
   onEditField,
   onApply,
+  onConfirmRemoval,
 }: {
   item: RemediationItem;
   appliedAt?: number;
@@ -291,6 +294,7 @@ function RemediationRow({
   onNavigate: () => void;
   onEditField: () => void;
   onApply?: () => void;
+  onConfirmRemoval?: () => void;
   blocksSave?: boolean;
 }) {
   const applied = appliedAt != null;
@@ -323,6 +327,9 @@ function RemediationRow({
         )}
         {blocksSave === false && (
           <Chip size="small" color="info" variant="outlined" icon={<InfoOutlined />} label="Aviso" />
+        )}
+        {item.fixKind === 'confirm_removal' && (
+          <Chip size="small" color="warning" variant="outlined" label="Remoção vs servidor" />
         )}
         {item.property && (
           <Chip
@@ -396,7 +403,12 @@ function RemediationRow({
             {item.listOptionIndex !== undefined ? 'Editar combo' : 'Editar'}
           </Button>
         )}
-        {item.canAutoFix && onApply && (
+        {item.canAutoFix && item.fixKind === 'confirm_removal' && onConfirmRemoval && (
+          <Button size="small" variant="contained" color="warning" onClick={onConfirmRemoval}>
+            Registrar remoção intencional
+          </Button>
+        )}
+        {item.canAutoFix && item.fixKind !== 'confirm_removal' && onApply && (
           <Button size="small" variant="contained" onClick={onApply}>
             Aplicar sugestão
           </Button>
@@ -421,6 +433,7 @@ export function ValidationRemediationsDrawer({
   onNavigate,
   onEditField,
   onOpenParityHub,
+  onConfirmRemoval,
 }: Props) {
   const [tab, setTab] = useState(0);
   const [filter, setFilter] = useState('');
@@ -495,8 +508,20 @@ export function ValidationRemediationsDrawer({
     items.filter((x) => x.canAutoFix && !appliedByKey.has(remediationItemKey(x)));
 
   const blockingAutoFixPending = useMemo(
-    () => plan.filter((x) => x.blocksSave && x.canAutoFix && !appliedByKey.has(remediationItemKey(x))),
+    () =>
+      plan.filter(
+        (x) =>
+          x.blocksSave &&
+          x.canAutoFix &&
+          x.fixKind !== 'confirm_removal' &&
+          !appliedByKey.has(remediationItemKey(x)),
+      ),
     [plan, appliedByKey],
+  );
+
+  const removalGuardrailCount = useMemo(
+    () => plan.filter((x) => x.fixKind === 'confirm_removal' && x.blocksSave).length,
+    [plan],
   );
 
   const applyBulkSelection = (selected: RemediationItem[]) => {
@@ -597,6 +622,21 @@ export function ValidationRemediationsDrawer({
                   Estes itens impedem o <strong>Salvar</strong> até serem corrigidos (listagem, dependsFrom, estrutura).
                 </Alert>
               )}
+              {removalGuardrailCount > 0 && (
+                <Alert severity="warning" variant="outlined">
+                  {removalGuardrailCount} bloqueio(s) são caminhos ausentes em relação ao programa{' '}
+                  <strong>carregado do servidor</strong>, não necessariamente erros no rascunho atual. Use{' '}
+                  <strong>Registrar remoção intencional</strong> se a cópia já está correta com a listagem.
+                  {onOpenParityHub && drift.length === 0 && (
+                    <>
+                      {' '}
+                      <Button size="small" sx={{ ml: 0.5, verticalAlign: 'baseline' }} onClick={onOpenParityHub}>
+                        Ver paridade
+                      </Button>
+                    </>
+                  )}
+                </Alert>
+              )}
               {severityScope === 'warning' && (
                 <Alert severity="info" variant="outlined">
                   Avisos de cópia (alias/modos). O save é permitido; alinhe com a listagem quando puder.
@@ -691,6 +731,11 @@ export function ValidationRemediationsDrawer({
                             }}
                             onEditField={() => onEditField(item.contextId, item.fieldPath)}
                             onApply={() => applyOne(item)}
+                            onConfirmRemoval={
+                              onConfirmRemoval
+                                ? () => onConfirmRemoval(item.contextId, item.fieldPath)
+                                : undefined
+                            }
                           />
                         );
                       })}
