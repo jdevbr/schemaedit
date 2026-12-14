@@ -697,7 +697,7 @@ describe('buildProgramForSave', () => {
     expect(saved.sqlInstruction?.tabs).toBeUndefined();
   });
 
-  it('preserva length legado no formulário de ação quando o candidato omite a chave', () => {
+  it('sanitiza length legado inválido no save mesmo quando o merge preservaria', () => {
     const original: ProgramDocument = {
       code: 'P',
       sqlInstruction: { fields: [field('title')] },
@@ -715,7 +715,27 @@ describe('buildProgramForSave', () => {
     };
     const saved = buildProgramForSave(original, candidate, 'Schema Editor');
     const formField = saved.actions![0].formFields![0] as SchemaField;
-    expect(formField.length).toBe(50);
+    expect(formField.length).toBeUndefined();
+  });
+
+  it('clear length com null no candidato persiste após buildProgramForSave', () => {
+    const original: ProgramDocument = {
+      code: 'P',
+      sqlInstruction: {
+        fields: [field('program', '918LKB', { length: 100, lookupQuery: 'SELECT 1' })],
+      },
+      actions: [],
+    };
+    const candidate: ProgramDocument = {
+      ...original,
+      sqlInstruction: {
+        ...original.sqlInstruction,
+        fields: [field('program', '918LKB', { length: null, lookupQuery: 'SELECT 1' })],
+      },
+    };
+    const saved = buildProgramForSave(original, candidate, 'Schema Editor');
+    expect((saved.sqlInstruction!.fields![0] as SchemaField).length).toBeUndefined();
+    expect(validateProgram(saved).some((x) => x.path.endsWith('.length'))).toBe(false);
   });
 });
 

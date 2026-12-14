@@ -418,6 +418,74 @@ function typeChangeShapeIssues(originalFields: SchemaField[], candidateFields: S
   return issues;
 }
 
+/** Remove `length` / `numberOfDecimals` inválidos para o fieldtype (legado Admin Plus). */
+export function sanitizeFieldScalars(field: SchemaField): SchemaField {
+  const next = { ...field } as SchemaField;
+  if (!['918TX', '918CALC', '918NR'].includes(next.fieldtype) && (next as Record<string, unknown>).length !== undefined) {
+    delete (next as Record<string, unknown>).length;
+  }
+  if (next.fieldtype !== '918NR' && (next as Record<string, unknown>).numberOfDecimals !== undefined) {
+    delete (next as Record<string, unknown>).numberOfDecimals;
+  }
+  if (Array.isArray(next.subFields)) {
+    next.subFields = next.subFields.map((child) => sanitizeFieldScalars(child));
+  }
+  return stripRemoteComboPropsUnlessLkb(next);
+}
+
+export function sanitizeFieldsTree(fields: SchemaField[] = []): SchemaField[] {
+  return fields.map((field) => sanitizeFieldScalars(field));
+}
+
+function sanitizeProgramFieldTrees(doc: ProgramDocument): ProgramDocument {
+  const next: ProgramDocument = { ...doc };
+  if (Array.isArray(next.sqlInstruction?.fields)) {
+    next.sqlInstruction = {
+      ...next.sqlInstruction,
+      fields: sanitizeFieldsTree(next.sqlInstruction.fields as SchemaField[]),
+    };
+  }
+  if (Array.isArray(next.tabs)) {
+    next.tabs = next.tabs.map((tab) => {
+      const row = tab as { sqlInstruction?: { fields?: SchemaField[] } };
+      if (!Array.isArray(row.sqlInstruction?.fields)) return tab;
+      return {
+        ...tab,
+        sqlInstruction: {
+          ...row.sqlInstruction,
+          fields: sanitizeFieldsTree(row.sqlInstruction.fields),
+        },
+      };
+    });
+  }
+  if (Array.isArray(next.actions)) {
+    next.actions = next.actions.map((action) => {
+      const row = action as Record<string, unknown>;
+      const formFields = Array.isArray(row.formFields)
+        ? sanitizeFieldsTree(row.formFields as SchemaField[])
+        : (row.formFields as SchemaField[] | undefined);
+      let nested = row.actions;
+      if (Array.isArray(nested)) {
+        nested = nested.map((block) => {
+          const step = block as Record<string, unknown>;
+          const sql = step.sqlInstruction as { fields?: SchemaField[] } | undefined;
+          if (!sql || !Array.isArray(sql.fields)) return block;
+          return {
+            ...block,
+            sqlInstruction: { ...sql, fields: sanitizeFieldsTree(sql.fields) },
+          };
+        });
+      }
+      return {
+        ...(action as object),
+        ...(formFields !== undefined ? { formFields } : {}),
+        ...(nested !== undefined ? { actions: nested } : {}),
+      };
+    }) as ProgramDocument['actions'];
+  }
+  return next;
+}
+
 export function buildProgramForSave(original: ProgramDocument, candidate: ProgramDocument, operator: string, renames: FieldRename[] = []): ProgramDocument {
   const originalFields = (original.sqlInstruction?.fields ?? []) as SchemaField[];
   const candidateFields = (candidate.sqlInstruction?.fields ?? []) as SchemaField[];
@@ -465,7 +533,7 @@ export function buildProgramForSave(original: ProgramDocument, candidate: Progra
   for (const key of ['situationCode', 'type', 'process', 'finished', 'reviewed'] as const) {
     merged[key] = original[key];
   }
-  return merged;
+  return sanitizeProgramFieldTrees(merged);
 }
 
 const JSON_CLEAR_WHEN_ABSENT = new Set([

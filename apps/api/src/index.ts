@@ -141,6 +141,14 @@ app.put('/api/programs/:code', async (req, res) => {
     }
     const merged = buildProgramForSave(originalDoc, candidate, config.operator, renames) as Document;
     const mergedProgram = merged as unknown as ProgramDocument;
+    const postMergeIssues = validateProgramSaveBlocking(mergedProgram, originalDoc, confirmedRemovals, renames);
+    if (postMergeIssues.length) {
+      res.status(400).json({
+        errors: postMergeIssues,
+        message: 'O documento mesclado para gravação ainda contém bloqueios de validação.',
+      });
+      return;
+    }
     const canonical = (mergedProgram.sqlInstruction?.fields ?? []) as SchemaField[];
     const copyIssues = validateDependsFromAcrossCopies(canonical, mergedProgram.actions);
     if (copyIssues.length) { res.status(400).json({ errors: copyIssues }); return; }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ProgramDocument, SchemaField } from './index.js';
-import { NESTED_TX_WITH_LOOKUP_QUERY, validateProgram } from './index.js';
+import { buildProgramForSave, NESTED_TX_WITH_LOOKUP_QUERY, validateProgram } from './index.js';
 import {
   applyRemediationItem,
   buildRemediationPlan,
@@ -328,7 +328,30 @@ describe('remediation', () => {
     const field = readAtPath(readContextFields(next, 'list'), 'badField');
     expect(field).toBeDefined();
     expect(field?.fieldtype).toBe('918CKB');
-    expect(field?.length).toBeUndefined();
+    expect(field?.length).toBeNull();
+    expect(validateProgram(next).some((x) => x.path.endsWith('.length'))).toBe(false);
+  });
+
+  it('bulk length null persiste após buildProgramForSave em LKB legado', () => {
+    const original: ProgramDocument = {
+      code: 'P',
+      sqlInstruction: {
+        tableName: 'p',
+        fields: [f('program', { fieldtype: '918LKB', length: 100, lookupQuery: 'SELECT 1' })],
+      },
+      actions: [
+        {
+          type: 'INSERT',
+          formFields: [f('program', { fieldtype: '918LKB', length: 100, lookupQuery: 'SELECT 1' })],
+        },
+      ],
+    };
+    const issues = validateProgram(original).filter((x) => x.message === REMEDIATION_LENGTH_INVALID_MSG);
+    expect(issues.length).toBeGreaterThan(0);
+    const draft = bulkApplyRemediation(original, buildRemediationPlan(original, issues));
+    const saved = buildProgramForSave(original, draft, 'op');
+    expect(readAtPath(readContextFields(saved, 'list'), 'program')?.length).toBeUndefined();
+    expect(validateProgram(saved).some((x) => x.path.endsWith('.length'))).toBe(false);
   });
 
   it('não oferece auto-fix de list quando a listagem tem a mesma lista inválida (opção)', () => {
@@ -439,6 +462,6 @@ describe('remediation', () => {
     expect(plan[0]?.suggested).toBe(null);
     const next = applyRemediationItem(doc, plan[0]!);
     const field = readAtPath(readContextFields(next, 'list'), 'amt');
-    expect(field?.numberOfDecimals).toBeUndefined();
+    expect(field?.numberOfDecimals).toBeNull();
   });
 });

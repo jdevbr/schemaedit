@@ -64,6 +64,7 @@ import {
   replaceFieldAtPath,
   isBlockingValidationIssue,
   validateProgramContexts,
+  validateProgramSaveBlocking,
   validateSaveGuardrails,
   type ProgramDocument,
   type SchemaField,
@@ -431,10 +432,10 @@ function EditorPage() {
     } else {
       setNotice(
         pending === changed.length
-          ? `${changed.length} alteração(ões) feitas, mas nenhuma removeu o bloqueio correspondente.`
+          ? `${changed.length} alteração(ões) feitas, mas nenhuma removeu o bloqueio correspondente. Confira se o Salvar persiste (propriedades limpas usam null explícito no merge).`
           : pending > 0
             ? `${changed.length} correção(ões) aplicadas; ${pending} bloqueio(s) ainda na validação.`
-            : `${changed.length} correção(ões) aplicadas.`,
+            : `${changed.length} correção(ões) aplicadas. Salve para persistir no MongoDB.`,
       );
     }
   };
@@ -688,11 +689,19 @@ function EditorPage() {
         saved(reloaded);
         setProgram(reloaded);
       }
-      setIssues([]);
       setAppliedRemediations([]);
       setFocusRemediationKey(null);
       setEditorMessage('');
-      setNotice('Alterações salvas no MongoDB.');
+      const postSaveBlockers = validateProgramSaveBlocking(reloaded, reloaded);
+      if (postSaveBlockers.length) {
+        setIssues(postSaveBlockers);
+        setNotice(
+          'Salvo no MongoDB, mas o programa retornado ainda tem bloqueios de validação. Abra o centro de correções.',
+        );
+      } else {
+        setIssues([]);
+        setNotice('Alterações salvas no MongoDB.');
+      }
     } catch (e) {
       const err = e as Error & { issues?: ValidationIssue[] };
       if (err.issues) setIssues(err.issues);

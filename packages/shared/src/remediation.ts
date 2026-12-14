@@ -490,7 +490,7 @@ export function setFieldPropertyAtContext(
     (property === 'length' || property === 'numberOfDecimals') &&
     (value === null || value === undefined)
   ) {
-    delete (next as Record<string, unknown>)[property];
+    (next as Record<string, unknown>)[property] = null;
   } else {
     return doc;
   }
