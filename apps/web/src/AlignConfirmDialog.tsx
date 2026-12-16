@@ -34,6 +34,8 @@ type Props = {
   focusFieldPath?: string | null;
   onCancel: () => void;
   onConfirm: (payload: AlignConfirmPayload) => void;
+  /** Copia lookupQuery da cópia para a listagem no mesmo caminho (P2). */
+  onCopyLookupToList?: (fieldPath: string) => void;
 };
 
 const profileHint = (profile: AlignDriftPreview['profile']) =>
@@ -49,10 +51,13 @@ export function AlignConfirmDialog({
   focusFieldPath,
   onCancel,
   onConfirm,
+  onCopyLookupToList,
 }: Props) {
   const removed = impact?.removedPaths ?? [];
   const notAdded = impact?.notAddedPaths ?? [];
-  const drift = driftPreview?.drift ?? [];
+  const drift = driftPreview?.actionableDrift ?? driftPreview?.drift ?? [];
+  const expectedDrift = driftPreview?.expectedDrift ?? [];
+  const effectiveChanges = driftPreview?.effectiveChanges ?? [];
   const unchanged = driftPreview?.unchangedPaths ?? [];
   const destructive = removed.length > 0;
 
@@ -118,10 +123,54 @@ export function AlignConfirmDialog({
           Remoções confirmadas entram no rascunho e no fluxo de Salvar (guardrails).
         </Alert>
         <Typography variant="body2" color="text.secondary" mb={2}>
-          Resumo: <strong>{drift.length}</strong> diferença(s) em caminhos comuns ·{' '}
-          <strong>{pathsToRemove.length}</strong> remoção(ões) · <strong>{includeChecked.size}</strong> inclusão(ões) ·{' '}
-          <strong>{unchanged.length}</strong> já iguais
+          Resumo: <strong>{drift.length}</strong> diferença(s) corrigíveis ·{' '}
+          <strong>{expectedDrift.length}</strong> esperada(s) · <strong>{effectiveChanges.length}</strong> mudança(s)
+          efetiva(s) no merge · <strong>{pathsToRemove.length}</strong> remoção(ões) ·{' '}
+          <strong>{includeChecked.size}</strong> inclusão(ões) · <strong>{unchanged.length}</strong> já iguais
         </Typography>
+
+        {effectiveChanges.length > 0 && (
+          <Box mb={2}>
+            <Typography variant="subtitle2" gutterBottom>
+              Mudanças efetivas após alinhar (simulação)
+            </Typography>
+            <List dense disablePadding sx={{ maxHeight: 140, overflow: 'auto' }}>
+              {effectiveChanges.slice(0, 40).map((row) => (
+                <ListItem key={row.path} disablePadding>
+                  <ListItemText
+                    primary={<span className="mono">{row.path}</span>}
+                    secondary={row.message}
+                    secondaryTypographyProps={{ variant: 'caption' }}
+                  />
+                </ListItem>
+              ))}
+            </List>
+          </Box>
+        )}
+
+        {expectedDrift.length > 0 && (
+          <Box mb={2}>
+            <Typography variant="subtitle2" gutterBottom color="text.secondary">
+              Diferenças esperadas (alinhar não remove)
+            </Typography>
+            <List dense disablePadding sx={{ maxHeight: 120, overflow: 'auto' }}>
+              {expectedDrift.slice(0, 20).map((item) => (
+                <ListItem key={item.path} disablePadding alignItems="flex-start">
+                  <ListItemText
+                    primary={<span className="mono">{item.path}</span>}
+                    secondary={item.hint ?? item.message}
+                    secondaryTypographyProps={{ variant: 'caption' }}
+                  />
+                  {onCopyLookupToList && item.message.includes('lookupQuery') && (
+                    <Button size="small" sx={{ ml: 1, flexShrink: 0 }} onClick={() => onCopyLookupToList(item.path)}>
+                      Copiar lookup para listagem
+                    </Button>
+                  )}
+                </ListItem>
+              ))}
+            </List>
+          </Box>
+        )}
 
         {canSubtree && (
           <FormControlLabel

@@ -36,11 +36,13 @@ export type ValidationIssue = { path: string; message: string; level?: Validatio
 export type ValidateProgramOptions = {
   /** Formulários de ação/aba: não exige alias/modos na raiz (legado). */
   relaxedRootMeta?: boolean;
+  /** Códigos de abas do modal de ação (actions[].tabs), além das abas do programa/listagem. */
+  extraTabCodes?: string[];
 };
 
 import { validateDependsFromAcrossCopies } from './action-sync.js';
 import { issueLevelForCopyContext } from './validation-levels.js';
-import { actionKind, listEditorContexts, readContextFields } from './editor-context.js';
+import { actionKind, actionTabCatalog, listEditorContexts, readContextFields } from './editor-context.js';
 import { readAtPath } from './field-tree.js';
 import { validateDependsFromFieldScope } from './depends-from-scope.js';
 import {
@@ -209,27 +211,47 @@ export function mergeLabelsByLanguage(original: ProgramLabel[] = [], candidate?:
 
 export function mergeTabsByCode(original: TabDeclaration[] = [], candidate?: TabDeclaration[]): TabDeclaration[] {
   if (candidate === undefined) return [...original];
-  const merged = original.map((tab) => ({ ...tab, labels: tab.labels ? tab.labels.map((x) => ({ ...x })) : tab.labels }));
-  const byCode = new Map(merged.map((tab, index) => [String(tab.code ?? ''), index]));
+  const byCodeOriginal = new Map<string, TabDeclaration>();
+  for (const tab of original) {
+    const code = String(tab.code ?? '');
+    if (!code) continue;
+    byCodeOriginal.set(code, {
+      ...tab,
+      labels: tab.labels ? tab.labels.map((x) => ({ ...x })) : tab.labels,
+    });
+  }
+  const ordered: TabDeclaration[] = [];
+  const placed = new Set<string>();
+  const mergeOne = (code: string, incoming: TabDeclaration): TabDeclaration => {
+    const prior = byCodeOriginal.get(code);
+    if (!prior) {
+      return { ...incoming, code, labels: incoming.labels ? incoming.labels.map((x) => ({ ...x })) : incoming.labels };
+    }
+    const priorLabels = Array.isArray(prior.labels) ? prior.labels : [];
+    const candidateLabels = Array.isArray(incoming.labels) ? incoming.labels : undefined;
+    return {
+      ...prior,
+      ...incoming,
+      code,
+      labels:
+        candidateLabels === undefined
+          ? priorLabels.map((x) => ({ ...x }))
+          : mergeLabelsByLanguage(priorLabels, candidateLabels),
+    };
+  };
   for (const tab of candidate) {
     const code = String(tab.code ?? '');
-    const index = byCode.get(code);
-    if (index === undefined) {
-      merged.push({ ...tab, labels: tab.labels ? tab.labels.map((x) => ({ ...x })) : tab.labels });
-      byCode.set(code, merged.length - 1);
-    } else {
-      const prior = merged[index];
-      const priorLabels = Array.isArray(prior.labels) ? prior.labels : [];
-      const candidateLabels = Array.isArray(tab.labels) ? tab.labels : undefined;
-      merged[index] = {
-        ...prior,
-        ...tab,
-        code,
-        labels: candidateLabels === undefined ? priorLabels.map((x) => ({ ...x })) : mergeLabelsByLanguage(priorLabels, candidateLabels),
-      };
-    }
+    if (!code || placed.has(code)) continue;
+    ordered.push(mergeOne(code, tab));
+    placed.add(code);
   }
-  return merged;
+  for (const tab of original) {
+    const code = String(tab.code ?? '');
+    if (!code || placed.has(code)) continue;
+    ordered.push(byCodeOriginal.get(code)!);
+    placed.add(code);
+  }
+  return ordered;
 }
 
 export type FieldRename = { contextId: string; from: string; to: string };
@@ -783,6 +805,9 @@ export function validateProgram(
     });
     collectTabs(document.sqlInstruction?.fields ?? []);
   }
+  if (options.extraTabCodes?.length) {
+    for (const code of options.extraTabCodes) if (code) tabs.add(code);
+  }
 
   const walk = (fields: SchemaField[], parentPath = '', levelTabs = tabs, parentType = '') => {
     const names = new Set<string>();
@@ -928,7 +953,11 @@ export function validateProgramContexts(
         }
       : undefined;
     const relaxed = ctx.kind !== 'list';
-    for (const issue of validateProgram(mini, miniOrig, { relaxedRootMeta: relaxed })) {
+    const extraTabCodes =
+      ctx.kind === 'action-form' && ctx.actionIndex !== undefined
+        ? actionTabCatalog(document, ctx.actionIndex).map((tab) => tab.code)
+        : undefined;
+    for (const issue of validateProgram(mini, miniOrig, { relaxedRootMeta: relaxed, extraTabCodes })) {
       const path =
         prefixNonList && !issue.path.startsWith(`${ctx.label}: `)
           ? `${ctx.label}: ${issue.path}`
@@ -994,6 +1023,27 @@ export {
 } from './action-sync.js';
 
 export {
+  addActionTabToAllActions,
+  fieldIsOnlyOnTab,
+  fieldIsOutsideTabs,
+  fieldTabsSummary,
+  moveRootFieldToActionTab,
+  propagateFieldTabsToAllActionForms,
+  reorderActionTabsInAllActions,
+  setFieldTabsAtContext,
+  type MoveFieldToActionTabTarget,
+} from './action-tabs.js';
+
+export {
+  ACTION_TAB_OUTSIDE,
+  ACTION_TAB_UNMATCHED,
+  getOrganizePoolFields,
+  getUnmatchedActionTabFields,
+  getVisibleFieldsAtActionTab,
+  type ActionTabCatalogEntry,
+} from './action-form-organize.js';
+
+export {
   actionKind,
   actionTabCatalog,
   appendFieldToContexts,
@@ -1055,7 +1105,9 @@ export type {
 export {
   alignContextFieldsFromList,
   computeAlignDriftPreview,
+  computeAlignEffectiveChanges,
   computeAlignImpact,
+  copyLookupQueryToListFromContext,
   detectContextFieldDrift,
   detectProgramFieldDrift,
   ensureFieldPathsFromList,
@@ -1064,8 +1116,10 @@ export {
 export type {
   AlignContextOptions,
   AlignDriftPreview,
+  AlignEffectiveChange,
   AlignImpact,
   ContextDriftSummary,
+  DriftCategory,
   FieldDriftItem,
 } from './field-drift.js';
 

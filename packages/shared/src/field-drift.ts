@@ -19,7 +19,18 @@ function collectFieldPaths(fields: SchemaField[] = [], prefix = ''): string[] {
 
 const DRIFT_SCALAR_KEYS = ['alias', 'insertmode', 'editmode'] as const;
 
-export type FieldDriftItem = { path: string; message: string; contextLabel: string };
+export type DriftCategory = 'actionable' | 'expected';
+
+export type FieldDriftItem = {
+  path: string;
+  message: string;
+  contextLabel: string;
+  category?: DriftCategory;
+  /** Por que o drift pode ser ignorado no alinhamento */
+  hint?: string;
+};
+
+export type AlignEffectiveChange = { path: string; message: string };
 
 export type ContextDriftSummary = {
   contextId: string;
@@ -33,6 +44,9 @@ export type AlignImpact = { removedPaths: string[]; notAddedPaths: string[] };
 
 export type AlignDriftPreview = {
   drift: FieldDriftItem[];
+  actionableDrift: FieldDriftItem[];
+  expectedDrift: FieldDriftItem[];
+  effectiveChanges: AlignEffectiveChange[];
   unchangedPaths: string[];
   profile: FieldTreeSyncProfile;
   contextKind: ReturnType<typeof listEditorContexts>[number]['kind'];
@@ -51,6 +65,95 @@ function dependsFromEqual(a: SchemaField['dependsFrom'], b: SchemaField['depends
 
 function tabsEqual(a: SchemaField['tabs'], b: SchemaField['tabs']): boolean {
   return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
+
+function listLookupEmpty(field: SchemaField): boolean {
+  const lq = field.lookupQuery;
+  return typeof lq !== 'string' || !lq.trim();
+}
+
+function listTabsEmpty(field: SchemaField): boolean {
+  return !(field.tabs ?? []).length;
+}
+
+type ContextKind = ReturnType<typeof listEditorContexts>[number]['kind'];
+
+function classifyDriftItem(
+  kind: 'lookupQuery' | 'tabs' | 'fieldtype' | 'dependsFrom' | 'scalar',
+  contextKind: ContextKind | undefined,
+  field: SchemaField,
+  peer: SchemaField,
+): Pick<FieldDriftItem, 'category' | 'hint'> {
+  if (contextKind === 'action-form' && kind === 'lookupQuery' && listLookupEmpty(field) && !listLookupEmpty(peer)) {
+    return {
+      category: 'expected',
+      hint: 'Combo remoto (lookupQuery) costuma existir só no formulário da ação; Alinhar não remove nem copia da listagem.',
+    };
+  }
+  if (contextKind === 'action-form' && kind === 'tabs' && listTabsEmpty(field) && !listTabsEmpty(peer)) {
+    return {
+      category: 'expected',
+      hint: 'Abas do modal são só do formulário; use Organizar entre abas — não a listagem.',
+    };
+  }
+  return { category: 'actionable' };
+}
+
+const ALIGN_COMPARE_KEYS = [
+  'alias',
+  'fieldtype',
+  'required',
+  'dependsFrom',
+  'list',
+  'mask',
+  'length',
+  'primary',
+] as const;
+
+/** O que o merge de alinhamento realmente altera (simulação com a mesma regra de `syncFieldTreeCopy`). */
+export function computeAlignEffectiveChanges(
+  canonical: SchemaField[],
+  copy: SchemaField[],
+  profile: FieldTreeSyncProfile,
+): AlignEffectiveChange[] {
+  const merged = syncFieldTreeCopy(canonical, copy, true, profile);
+  const out: AlignEffectiveChange[] = [];
+  const paths = collectFieldPaths(copy).filter((path) => readAtPath(canonical, path));
+  for (const path of paths) {
+    const before = readAtPath(copy, path);
+    const after = readAtPath(merged, path);
+    if (!before || !after) continue;
+    const parts: string[] = [];
+    for (const key of ALIGN_COMPARE_KEYS) {
+      if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) {
+        parts.push(key);
+      }
+    }
+    if (parts.length) {
+      out.push({ path, message: `Atualiza: ${parts.join(', ')}` });
+    }
+  }
+  return out;
+}
+
+/** Copia lookupQuery (e list vazia de combo) da cópia para o mesmo caminho na listagem. */
+export function copyLookupQueryToListFromContext(
+  doc: ProgramDocument,
+  fieldPath: string,
+  sourceContextId: string,
+): ProgramDocument {
+  const source = readAtPath(readContextFields(doc, sourceContextId), fieldPath);
+  if (!source || listLookupEmpty(source)) return doc;
+  const listFields = readContextFields(doc, 'list');
+  const current = readAtPath(listFields, fieldPath);
+  if (!current) return doc;
+  const updated: SchemaField = {
+    ...current,
+    lookupQuery: source.lookupQuery,
+    list: Array.isArray(source.list) ? source.list : current.list,
+  };
+  const nextList = replaceFieldAtPath(listFields, fieldPath, updated);
+  return writeContextFields(doc, 'list', nextList);
 }
 
 /** Pré-visualiza caminhos removidos / não adicionados antes de `alignContextFieldsFromList` (restrict=true). */
@@ -75,8 +178,20 @@ export function detectContextFieldDrift(
   canonical: SchemaField[],
   copy: SchemaField[],
   contextLabel: string,
+  options?: { contextKind?: ContextKind },
 ): FieldDriftItem[] {
+  const contextKind = options?.contextKind;
   const out: FieldDriftItem[] = [];
+  const push = (
+    path: string,
+    message: string,
+    kind: Parameters<typeof classifyDriftItem>[0],
+    field: SchemaField,
+    peer: SchemaField,
+  ) => {
+    const meta = classifyDriftItem(kind, contextKind, field, peer);
+    out.push({ path, contextLabel, message, ...meta });
+  };
   const walk = (fields: SchemaField[], prefix = '') => {
     for (const field of fields) {
       const path = prefix ? `${prefix}.${field.name}` : field.name;
@@ -86,47 +201,57 @@ export function detectContextFieldDrift(
         continue;
       }
       if (field.fieldtype !== peer.fieldtype) {
-        out.push({
+        push(
           path,
-          contextLabel,
-          message: `fieldtype difere: listagem “${field.fieldtype}” · cópia “${peer.fieldtype}”`,
-        });
+          `fieldtype difere: listagem “${field.fieldtype}” · cópia “${peer.fieldtype}”`,
+          'fieldtype',
+          field,
+          peer,
+        );
       }
       const canonLq = typeof field.lookupQuery === 'string' ? field.lookupQuery : '';
       const copyLq = typeof peer.lookupQuery === 'string' ? peer.lookupQuery : '';
       if (canonLq !== copyLq && (canonLq || copyLq)) {
-        out.push({
+        push(
           path,
-          contextLabel,
-          message: `lookupQuery difere: listagem “${canonLq || '—'}” · cópia “${copyLq || '—'}”`,
-        });
+          `lookupQuery difere: listagem “${canonLq || '—'}” · cópia “${copyLq || '—'}”`,
+          'lookupQuery',
+          field,
+          peer,
+        );
       }
       if (!tabsEqual(field.tabs, peer.tabs)) {
-        out.push({
+        push(
           path,
-          contextLabel,
-          message: `tabs difere: listagem “${(field.tabs ?? []).join(', ') || '—'}” · cópia “${(peer.tabs ?? []).join(', ') || '—'}”`,
-        });
+          `tabs difere: listagem “${(field.tabs ?? []).join(', ') || '—'}” · cópia “${(peer.tabs ?? []).join(', ') || '—'}”`,
+          'tabs',
+          field,
+          peer,
+        );
       }
       if (!dependsFromEqual(field.dependsFrom, peer.dependsFrom)) {
         const canon = field.dependsFrom?.field ? `${field.dependsFrom.field}=${field.dependsFrom.value ?? ''}` : '(nenhum)';
         const copyVal = peer.dependsFrom?.field ? `${peer.dependsFrom.field}=${peer.dependsFrom.value ?? ''}` : '(nenhum)';
-        out.push({
+        push(
           path,
-          contextLabel,
-          message: `dependsFrom difere: listagem ${canon} · cópia ${copyVal}`,
-        });
+          `dependsFrom difere: listagem ${canon} · cópia ${copyVal}`,
+          'dependsFrom',
+          field,
+          peer,
+        );
       }
       for (const key of DRIFT_SCALAR_KEYS) {
         const left = field[key];
         const right = peer[key];
         if (left === right) continue;
         if ((left === undefined || left === null || left === '') && (right === undefined || right === null || right === '')) continue;
-        out.push({
+        push(
           path,
-          contextLabel,
-          message: `${key} difere: listagem “${String(left ?? '—')}” · cópia “${String(right ?? '—')}”`,
-        });
+          `${key} difere: listagem “${String(left ?? '—')}” · cópia “${String(right ?? '—')}”`,
+          'scalar',
+          field,
+          peer,
+        );
       }
       if (Array.isArray(field.subFields)) walk(field.subFields, path);
     }
@@ -142,15 +267,22 @@ export function computeAlignDriftPreview(doc: ProgramDocument, targetContextId: 
   if (!context) return null;
   const canonical = readContextFields(doc, 'list');
   const copy = readContextFields(doc, targetContextId);
-  const drift = detectContextFieldDrift(canonical, copy, context.label);
+  const profile = syncProfileForContextKind(context.kind);
+  const drift = detectContextFieldDrift(canonical, copy, context.label, { contextKind: context.kind });
+  const actionableDrift = drift.filter((item) => item.category !== 'expected');
+  const expectedDrift = drift.filter((item) => item.category === 'expected');
   const driftPaths = new Set(drift.map((item) => item.path));
   const unchangedPaths = collectFieldPaths(canonical)
     .filter((path) => readAtPath(copy, path) && !driftPaths.has(path))
     .sort();
+  const effectiveChanges = computeAlignEffectiveChanges(canonical, copy, profile);
   return {
     drift,
+    actionableDrift,
+    expectedDrift,
+    effectiveChanges,
     unchangedPaths,
-    profile: syncProfileForContextKind(context.kind),
+    profile,
     contextKind: context.kind,
   };
 }
@@ -204,7 +336,7 @@ export function summarizeProgramDriftByContext(doc: ProgramDocument): ContextDri
   for (const ctx of listEditorContexts(doc)) {
     if (ctx.id === 'list') continue;
     const copy = readContextFields(doc, ctx.id);
-    const items = detectContextFieldDrift(canonical, copy, ctx.label);
+    const items = detectContextFieldDrift(canonical, copy, ctx.label, { contextKind: ctx.kind });
     if (!items.length) continue;
     groups.push({
       contextId: ctx.id,

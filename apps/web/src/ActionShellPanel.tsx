@@ -18,6 +18,9 @@ export function ActionShellPanel({ doc, actionIndex, onApply }: Props) {
     if (!action) return {};
     const { formFields: _f, actions: _a, ...rest } = action;
     return {
+      labels: rest.labels ?? [],
+      tabs: rest.tabs ?? [],
+      confirmationMessage: rest.confirmationMessage ?? '',
       customHandler: rest.customHandler ?? '',
       preValidations: rest.preValidations ?? [],
       fieldGroups: rest.fieldGroups ?? [],
@@ -26,9 +29,11 @@ export function ActionShellPanel({ doc, actionIndex, onApply }: Props) {
   }, [action]);
   const [text, setText] = useState('');
   const [error, setError] = useState('');
+  const [appliedMsg, setAppliedMsg] = useState('');
   useEffect(() => {
     setText(JSON.stringify(shell, null, 2));
     setError('');
+    setAppliedMsg('');
   }, [shell, actionIndex]);
 
   const apply = () => {
@@ -38,12 +43,16 @@ export function ActionShellPanel({ doc, actionIndex, onApply }: Props) {
       const next = structuredClone(doc);
       const row = next.actions?.[actionIndex] as Record<string, unknown>;
       if (!row) return;
+      if ('labels' in parsed) row.labels = parsed.labels;
+      if ('tabs' in parsed) row.tabs = parsed.tabs;
+      if ('confirmationMessage' in parsed) row.confirmationMessage = parsed.confirmationMessage;
       if ('customHandler' in parsed) row.customHandler = parsed.customHandler;
       if ('preValidations' in parsed) row.preValidations = parsed.preValidations;
       if ('fieldGroups' in parsed) row.fieldGroups = parsed.fieldGroups;
       if ('payload' in parsed) row.payload = parsed.payload;
       onApply(next);
       setError('');
+      setAppliedMsg('Shell aplicado no rascunho. Use Salvar para persistir no Mongo.');
     } catch {
       setError('JSON inválido.');
     }
@@ -57,8 +66,14 @@ export function ActionShellPanel({ doc, actionIndex, onApply }: Props) {
         Shell da ação (payload, validações)
       </Typography>
       <Typography variant="caption" color="text.secondary" display="block" mb={1}>
-        Metadados fora de <span className="mono">formFields</span> — mensagens de sucesso/erro, handlers, etc.
+        Metadados fora de <span className="mono">formFields</span>: abas do modal (<span className="mono">tabs</span>
+        ), rótulos da ação, confirmação de exclusão, handlers e payload.
       </Typography>
+      {appliedMsg && (
+        <Alert severity="success" variant="outlined" sx={{ mb: 1 }}>
+          {appliedMsg}
+        </Alert>
+      )}
       <Box className="schema-json">
         <CodeMirror
           value={text}

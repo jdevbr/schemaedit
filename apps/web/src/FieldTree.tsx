@@ -5,6 +5,8 @@ import ChevronRightRounded from '@mui/icons-material/ChevronRightRounded';
 import DeleteOutlineRounded from '@mui/icons-material/DeleteOutlineRounded';
 import ExpandMoreRounded from '@mui/icons-material/ExpandMoreRounded';
 import SettingsEthernetRounded from '@mui/icons-material/SettingsEthernetRounded';
+import SwapHorizRounded from '@mui/icons-material/SwapHorizRounded';
+import UndoRounded from '@mui/icons-material/UndoRounded';
 import type { SchemaField } from '@schema/shared';
 import { TYPE_ICONS } from './domain/field-catalog';
 
@@ -20,9 +22,37 @@ type Props = {
   onEdit?: (path: string) => void;
   onDelete?: (path: string, field: SchemaField) => void;
   onAdd?: (path: string) => void;
+  onMoveToTab?: (path: string, field: SchemaField) => void;
+  moveToTabAtRootOnly?: boolean;
+  moveToTabDisabled?: (path: string, field: SchemaField) => boolean;
+  moveToTabTooltip?: string;
+  onMoveToOutside?: (path: string, field: SchemaField) => void;
+  moveToOutsideAtRootOnly?: boolean;
+  moveToOutsideTooltip?: string;
+  emptyMessage?: string;
 };
 
-export function FieldTree({ fields, prefix = '', selected, onSelect, expanded, onToggle, depth = 0, onMove, onEdit, onDelete, onAdd }: Props) {
+export function FieldTree({
+  fields,
+  prefix = '',
+  selected,
+  onSelect,
+  expanded,
+  onToggle,
+  depth = 0,
+  onMove,
+  onEdit,
+  onDelete,
+  onAdd,
+  onMoveToTab,
+  moveToTabAtRootOnly = true,
+  moveToTabDisabled,
+  moveToTabTooltip = 'Mover para a aba selecionada',
+  onMoveToOutside,
+  moveToOutsideAtRootOnly = true,
+  moveToOutsideTooltip = 'Voltar para Fora das abas',
+  emptyMessage = 'Ainda não há campos nesta aba.',
+}: Props) {
   const [dragPath, setDragPath] = useState<string | null>(null);
   return <Stack spacing={.5}>{fields.map((field) => {
     const path = prefix ? `${prefix}.${field.name}` : field.name;
@@ -36,11 +66,44 @@ export function FieldTree({ fields, prefix = '', selected, onSelect, expanded, o
         <Box minWidth={0} flex={1}><Typography variant="body2" fontWeight={650} noWrap>{field.alias || field.name}</Typography><Typography variant="caption" color="text.secondary" className="mono" noWrap>{field.name}</Typography></Box>
         {hasEnabled && <Tooltip title="Este grupo usa um interruptor enabled"><Chip size="small" label="Ativo" className="count-chip" /></Tooltip>}
         {isContainer && <Chip size="small" variant="outlined" label={field.subFields?.length ?? 0} className="count-chip" />}
+        {onMoveToTab && (!moveToTabAtRootOnly || depth === 0) && (
+          <Tooltip title={moveToTabTooltip}>
+            <span>
+              <IconButton
+                size="small"
+                color="primary"
+                disabled={moveToTabDisabled?.(path, field) ?? false}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onMoveToTab(path, field);
+                }}
+              >
+                <SwapHorizRounded fontSize="small" />
+              </IconButton>
+            </span>
+          </Tooltip>
+        )}
+        {onMoveToOutside && (!moveToOutsideAtRootOnly || depth === 0) && (
+          <Tooltip title={moveToOutsideTooltip}>
+            <span>
+              <IconButton
+                size="small"
+                color="secondary"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onMoveToOutside(path, field);
+                }}
+              >
+                <UndoRounded fontSize="small" />
+              </IconButton>
+            </span>
+          </Tooltip>
+        )}
         {onEdit && <Tooltip title="Editar"><IconButton size="small" onClick={(event) => { event.stopPropagation(); onEdit(path); }}><SettingsEthernetRounded fontSize="small" /></IconButton></Tooltip>}
         {onAdd && isContainer && <Tooltip title="Adicionar filho"><IconButton size="small" onClick={(event) => { event.stopPropagation(); onAdd(path); }}><AddRounded fontSize="small" /></IconButton></Tooltip>}
         {onDelete && <Tooltip title="Excluir"><IconButton size="small" color="error" onClick={(event) => { event.stopPropagation(); onDelete(path, field); }}><DeleteOutlineRounded fontSize="small" /></IconButton></Tooltip>}
       </Box>
-      {isContainer && open && <Box className="tree-children">{field.subFields?.length ? <FieldTree fields={field.subFields} prefix={path} selected={selected} onSelect={onSelect} expanded={expanded} onToggle={onToggle} depth={depth + 1} onMove={onMove} onEdit={onEdit} onDelete={onDelete} onAdd={onAdd} /> : <Typography variant="caption" color="text.secondary" sx={{ pl: 3, py: 1, display: 'block' }}>Sem campos filhos</Typography>}</Box>}
+      {isContainer && open && <Box className="tree-children">{field.subFields?.length ? <FieldTree fields={field.subFields} prefix={path} selected={selected} onSelect={onSelect} expanded={expanded} onToggle={onToggle} depth={depth + 1} onMove={onMove} onEdit={onEdit} onDelete={onDelete} onAdd={onAdd} onMoveToTab={onMoveToTab} moveToTabAtRootOnly={moveToTabAtRootOnly} moveToTabDisabled={moveToTabDisabled} moveToTabTooltip={moveToTabTooltip} onMoveToOutside={onMoveToOutside} moveToOutsideAtRootOnly={moveToOutsideAtRootOnly} moveToOutsideTooltip={moveToOutsideTooltip} emptyMessage={emptyMessage} /> : <Typography variant="caption" color="text.secondary" sx={{ pl: 3, py: 1, display: 'block' }}>Sem campos filhos</Typography>}</Box>}
     </Box>;
-  })}{depth === 0 && !fields.length && <Typography variant="body2" color="text.secondary" p={2}>Ainda não há campos nesta aba.</Typography>}</Stack>;
+  })}{depth === 0 && !fields.length && <Typography variant="body2" color="text.secondary" p={2}>{emptyMessage}</Typography>}</Stack>;
 }

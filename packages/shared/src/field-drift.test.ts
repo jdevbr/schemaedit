@@ -31,6 +31,44 @@ describe('field drift', () => {
     expect(detectContextFieldDrift(canonical, copy, 'INSERT').some((x) => x.path === 'code')).toBe(true);
   });
 
+  it('marca lookupQuery só na cópia do form como esperado', () => {
+    const canonical = [f('program', { fieldtype: '918LKB', list: [] })];
+    const copy = [
+      f('program', {
+        fieldtype: '918LKB',
+        list: [],
+        lookupQuery: 'SELECT 1',
+      }),
+    ];
+    const items = detectContextFieldDrift(canonical, copy, 'INSERT', { contextKind: 'action-form' });
+    const row = items.find((x) => x.path === 'program');
+    expect(row?.category).toBe('expected');
+  });
+
+  it('align preserva lookupQuery e tabs da cópia quando a listagem não define', () => {
+    const doc: ProgramDocument = {
+      code: 'P',
+      sqlInstruction: { fields: [f('program', { fieldtype: '918LKB', list: [], tabs: [] })] },
+      actions: [
+        {
+          type: 'INSERT',
+          formFields: [
+            f('program', {
+              fieldtype: '918LKB',
+              list: [],
+              lookupQuery: 'SELECT _id FROM programs',
+              tabs: ['general'],
+            }),
+          ],
+        },
+      ],
+    };
+    const next = alignContextFieldsFromList(doc, 'action:0:form');
+    const form = next.actions?.[0]?.formFields?.[0];
+    expect(form?.lookupQuery).toBe('SELECT _id FROM programs');
+    expect(form?.tabs).toEqual(['general']);
+  });
+
   it('alignContextFieldsFromList copia metadados da listagem', () => {
     const doc: ProgramDocument = {
       code: 'P',

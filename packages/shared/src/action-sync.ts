@@ -33,9 +33,16 @@ export function syncFieldTreeCopy(
     const merged = (profile === 'sql'
       ? { ...(prior ?? {}), ...pickSqlCanonical(field), order: index + 1 }
       : { ...(prior ?? {}), ...field, order: index + 1 }) as SchemaField;
-    if (profile === 'form') {
-      if (prior?.insertmode !== undefined) merged.insertmode = prior.insertmode;
-      if (prior?.editmode !== undefined) merged.editmode = prior.editmode;
+    if (profile === 'form' && prior) {
+      if (prior.insertmode !== undefined) merged.insertmode = prior.insertmode;
+      if (prior.editmode !== undefined) merged.editmode = prior.editmode;
+      // Abas de modal (wizard) vivem na cópia do formulário — não vêm da listagem.
+      merged.tabs = Array.isArray(prior.tabs) ? [...prior.tabs] : [];
+      const canonLq = typeof field.lookupQuery === 'string' ? field.lookupQuery.trim() : '';
+      const priorLq = typeof prior.lookupQuery === 'string' ? prior.lookupQuery.trim() : '';
+      if (!canonLq && priorLq) {
+        merged.lookupQuery = prior.lookupQuery;
+      }
     }
     if (Array.isArray(field.subFields)) {
       merged.subFields = syncFieldTreeCopy(

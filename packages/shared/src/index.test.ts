@@ -749,6 +749,17 @@ describe('mergeLabelsByLanguage e mergeTabsByCode', () => {
     expect(merged[0].extra).toBe(1);
     expect(merged[0].labels?.[0].label).toBe('Geral novo');
   });
+  it('preserva ordem do candidato no merge', () => {
+    const original: TabDeclaration[] = [
+      { code: 'general', labels: [{ language: '916PT-BR', label: 'Geral' }] },
+      { code: 'segmentacao', labels: [{ language: '916PT-BR', label: 'Seg' }] },
+    ];
+    const candidate: TabDeclaration[] = [
+      { code: 'segmentacao', labels: [{ language: '916PT-BR', label: 'Seg' }] },
+      { code: 'general', labels: [{ language: '916PT-BR', label: 'Geral' }] },
+    ];
+    expect(mergeTabsByCode(original, candidate).map((t) => t.code)).toEqual(['segmentacao', 'general']);
+  });
 });
 
 describe('diffFieldTreePaths', () => {

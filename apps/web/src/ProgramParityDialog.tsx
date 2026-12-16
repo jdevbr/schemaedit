@@ -74,9 +74,15 @@ export function ProgramParityDialog({
       <DialogTitle>Paridade listagem × cópias</DialogTitle>
       <DialogContent dividers>
         <Alert severity="info" variant="outlined" sx={{ mb: 2 }}>
-          Compara a <strong>listagem</strong> com cada cópia (formulários, SQL e abas). Drift não bloqueia o Salvar;
-          use <strong>Alinhar</strong> por contexto para aplicar o mesmo fluxo do cabeçalho (remoções, inclusões,
-          subárvore).
+          Compara a <strong>listagem</strong> (<span className="mono">sqlInstruction.fields</span>) com cada cópia
+          (formulários da ação, SQL aninhado, abas de página). Drift <strong>não bloqueia</strong> o Salvar.
+          <br />
+          <strong>Abas do modal INSERT/UPDATE</strong> não vêm da listagem — use <strong>Organizar entre abas</strong>.
+          Diferenças de <span className="mono">lookupQuery</span> só no formulário costumam ser{' '}
+          <strong>intencionais</strong> (chip &quot;Esperado&quot;).
+          <br />
+          <strong>Alinhar este contexto</strong> abre um <strong>segundo diálogo</strong> de confirmação antes de
+          aplicar.
         </Alert>
 
         <Stack direction="row" gap={1} flexWrap="wrap" mb={2}>
@@ -117,8 +123,15 @@ export function ProgramParityDialog({
                 {group.items.slice(0, 25).map((item, i) => (
                   <ListItem key={`${item.path}-${i}`} disablePadding sx={{ py: 0.25 }}>
                     <ListItemText
-                      primary={<span className="mono">{item.path}</span>}
-                      secondary={item.message}
+                      primary={
+                        <Stack direction="row" gap={0.5} alignItems="center" flexWrap="wrap">
+                          <span className="mono">{item.path}</span>
+                          {item.category === 'expected' && (
+                            <Chip size="small" label="Esperado" color="default" variant="outlined" />
+                          )}
+                        </Stack>
+                      }
+                      secondary={item.hint ? `${item.message} — ${item.hint}` : item.message}
                       secondaryTypographyProps={{ variant: 'caption' }}
                     />
                   </ListItem>
@@ -160,6 +173,13 @@ export function ProgramParityDialog({
           ) : (
             <Alert severity="success" variant="outlined" sx={{ mb: 1 }}>
               Nenhum drift reportado em formulários ou SQL de ação (abas de página podem ainda divergir).
+            </Alert>
+          )}
+          {syncAck && actionDriftCount > 0 && (
+            <Alert severity="warning" variant="outlined" sx={{ mb: 1 }}>
+              Clique novamente em <strong>Confirmar sincronização em massa</strong> para aplicar. Mescla nomes da
+              listagem em todos os <span className="mono">formFields</span>; não corrige drifts esperados (ex. combo
+              remoto só no form).
             </Alert>
           )}
           <Button
