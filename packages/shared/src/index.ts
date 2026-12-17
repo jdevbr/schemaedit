@@ -75,7 +75,7 @@ export const EDITABLE_FIELD_KEYS = new Set([
   'name', 'alias', 'fieldtype', 'required', 'order', 'subFields', 'tabs', 'list',
   'insertmode', 'editmode', 'dependsFrom', 'length', 'numberOfDecimals', 'mask',
   'grid', 'search', 'fieldSearch', 'primary', 'hidden', 'noFilter', 'onlyFilter',
-  'hiddenIfOrigins', 'disableIfOrigins', 'filterBetween', 'lookupQuery', 'afterLookup',
+  'hiddenIfOrigins', 'disableIfOrigins', 'filterBetween', 'lookupQuery', 'afterLookup', 'displayField',
 ]);
 
 export type TabDeclaration = { code: string; labels?: Array<{ label?: string; language?: string }>; [key: string]: unknown };
@@ -1183,10 +1183,14 @@ export {
   fieldHasRemoteList,
   hasNestedLookupDisplayLabelSibling,
   isNestedLookupDisplayLabelSibling,
+  nestedLookupSelectedLabel,
   NESTED_LKB_GRID_MISLEADING,
+  NESTED_LKB_INVALID_DISPLAY_FIELD,
   NESTED_LKB_MISSING_LABEL_SIBLING,
   NESTED_TX_WITH_LOOKUP_QUERY,
   REMOTE_COMBO_PROP_KEYS,
+  resolveNestedLookupDisplayLabelSibling,
+  suggestNestedLookupDisplayFieldName,
   stripRemoteComboPropsUnlessLkb,
   validateNestedLookupDisplayField,
 } from './nested-lookup-display.js';

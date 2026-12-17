@@ -28,6 +28,7 @@ const ISSUE_PROPERTY_SUFFIXES = [
   'mask',
   'tabs',
   'lookupQuery',
+  'displayField',
   'grid',
 ] as const;
 

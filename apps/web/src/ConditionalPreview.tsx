@@ -35,6 +35,7 @@ import {
   visibilityReasonLabel,
   fieldHasRemoteList,
   isNestedLookupDisplayLabelSibling,
+  resolveNestedLookupDisplayLabelSibling,
 } from '@schema/shared';
 
 export type PreviewTabOption = { code: string; label: string };
@@ -256,7 +257,8 @@ function PreviewGrid({
           const remote = fieldHasRemoteList(field);
           const nested = !!pathPrefix;
           const labelSibling = nested
-            ? fields.find((s) => s.name !== field.name && isNestedLookupDisplayLabelSibling(s))
+            ? resolveNestedLookupDisplayLabelSibling(field, fields) ??
+              fields.find((s) => s.name !== field.name && isNestedLookupDisplayLabelSibling(s))
             : undefined;
           return wrap(
             <FormControl fullWidth required={required} disabled={disabled}>
@@ -283,7 +285,7 @@ function PreviewGrid({
               {nested && remote && (
                 <FormHelperText>
                   Na gravação aninhada vai só o id. Para a grade do Admin Plus, o rótulo deve estar em um irmão 918TX
-                  {labelSibling ? ` (${labelSibling.name})` : ' (ex.: campaignname)'} já salvo no documento.
+                  {labelSibling ? ` (${labelSibling.name})` : ' (irmão 918TX ou displayField)'} já salvo no documento.
                 </FormHelperText>
               )}
             </FormControl>,

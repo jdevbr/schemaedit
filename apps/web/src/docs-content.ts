@@ -53,7 +53,7 @@ O back resolve alias enabled quando há um único interruptor no grupo.`,
     title: 'lookupQuery e afterLookup',
     body: `918LKB com list: [] e lookupQuery: o back executa a consulta ao abrir a ação e devolve list[] com { id, description }. A 1ª coluna do SELECT vira id, a 2ª vira rótulo.
 
-Dentro de 918OBJ ou 918ARR_OBJ o Admin grava só o id do LKB. A grade da listagem não resolve lookup no aninhado — use um par como em campaigns: campaignid (918LKB com lookupQuery) e campaignname (918TX sem lookupQuery) para persistir o nome exibido.
+Dentro de 918OBJ ou 918ARR_OBJ o Admin grava só o id do LKB. A grade não resolve lookup aninhado — crie um irmão 918TX (ou defina displayField no LKB) para persistir o rótulo; o Admin Plus sincroniza a description do combo nesse TX ao selecionar.
 
 afterLookup.filters: [ "program" ] — quando o campo program muda, o Admin recarrega este combo com filtro (loadAfterCombo). Não substitui dependsFrom (não esconde; filtra opções).
 

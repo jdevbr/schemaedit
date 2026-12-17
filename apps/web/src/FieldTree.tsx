@@ -30,6 +30,8 @@ type Props = {
   moveToOutsideAtRootOnly?: boolean;
   moveToOutsideTooltip?: string;
   emptyMessage?: string;
+  /** Chip “Grade” quando grid=true (contexto listagem). */
+  showListColumnBadges?: boolean;
 };
 
 export function FieldTree({
@@ -52,6 +54,7 @@ export function FieldTree({
   moveToOutsideAtRootOnly = true,
   moveToOutsideTooltip = 'Voltar para Fora das abas',
   emptyMessage = 'Ainda não há campos nesta aba.',
+  showListColumnBadges = false,
 }: Props) {
   const [dragPath, setDragPath] = useState<string | null>(null);
   return <Stack spacing={.5}>{fields.map((field) => {
@@ -64,6 +67,11 @@ export function FieldTree({
         {isContainer ? <IconButton size="small" aria-label={open ? 'Recuar' : 'Expandir'} onClick={(event) => { event.stopPropagation(); onToggle(path); }}><Box component={open ? ExpandMoreRounded : ChevronRightRounded} sx={{ fontSize: 18 }} /></IconButton> : <Box width={28} />}
         <Avatar variant="rounded" className="type-mini">{TYPE_ICONS[field.fieldtype] ?? '?'}</Avatar>
         <Box minWidth={0} flex={1}><Typography variant="body2" fontWeight={650} noWrap>{field.alias || field.name}</Typography><Typography variant="caption" color="text.secondary" className="mono" noWrap>{field.name}</Typography></Box>
+        {showListColumnBadges && !!field.grid && (
+          <Tooltip title="Coluna na grade do Admin Plus (grid)">
+            <Chip size="small" color="primary" variant="outlined" label="Grade" className="count-chip" />
+          </Tooltip>
+        )}
         {hasEnabled && <Tooltip title="Este grupo usa um interruptor enabled"><Chip size="small" label="Ativo" className="count-chip" /></Tooltip>}
         {isContainer && <Chip size="small" variant="outlined" label={field.subFields?.length ?? 0} className="count-chip" />}
         {onMoveToTab && (!moveToTabAtRootOnly || depth === 0) && (
@@ -103,7 +111,7 @@ export function FieldTree({
         {onAdd && isContainer && <Tooltip title="Adicionar filho"><IconButton size="small" onClick={(event) => { event.stopPropagation(); onAdd(path); }}><AddRounded fontSize="small" /></IconButton></Tooltip>}
         {onDelete && <Tooltip title="Excluir"><IconButton size="small" color="error" onClick={(event) => { event.stopPropagation(); onDelete(path, field); }}><DeleteOutlineRounded fontSize="small" /></IconButton></Tooltip>}
       </Box>
-      {isContainer && open && <Box className="tree-children">{field.subFields?.length ? <FieldTree fields={field.subFields} prefix={path} selected={selected} onSelect={onSelect} expanded={expanded} onToggle={onToggle} depth={depth + 1} onMove={onMove} onEdit={onEdit} onDelete={onDelete} onAdd={onAdd} onMoveToTab={onMoveToTab} moveToTabAtRootOnly={moveToTabAtRootOnly} moveToTabDisabled={moveToTabDisabled} moveToTabTooltip={moveToTabTooltip} onMoveToOutside={onMoveToOutside} moveToOutsideAtRootOnly={moveToOutsideAtRootOnly} moveToOutsideTooltip={moveToOutsideTooltip} emptyMessage={emptyMessage} /> : <Typography variant="caption" color="text.secondary" sx={{ pl: 3, py: 1, display: 'block' }}>Sem campos filhos</Typography>}</Box>}
+      {isContainer && open && <Box className="tree-children">{field.subFields?.length ? <FieldTree fields={field.subFields} prefix={path} selected={selected} onSelect={onSelect} expanded={expanded} onToggle={onToggle} depth={depth + 1} onMove={onMove} onEdit={onEdit} onDelete={onDelete} onAdd={onAdd} onMoveToTab={onMoveToTab} moveToTabAtRootOnly={moveToTabAtRootOnly} moveToTabDisabled={moveToTabDisabled} moveToTabTooltip={moveToTabTooltip} onMoveToOutside={onMoveToOutside} moveToOutsideAtRootOnly={moveToOutsideAtRootOnly} moveToOutsideTooltip={moveToOutsideTooltip} emptyMessage={emptyMessage} showListColumnBadges={showListColumnBadges} /> : <Typography variant="caption" color="text.secondary" sx={{ pl: 3, py: 1, display: 'block' }}>Sem campos filhos</Typography>}</Box>}
     </Box>;
   })}{depth === 0 && !fields.length && <Typography variant="body2" color="text.secondary" p={2}>{emptyMessage}</Typography>}</Stack>;
 }

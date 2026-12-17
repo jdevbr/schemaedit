@@ -22,6 +22,7 @@ import {
   resolveDependTarget,
   validateDependsFromFieldScope,
   fieldHasRemoteList,
+  suggestNestedLookupDisplayFieldName,
   type SchemaField,
 } from '@schema/shared';
 import { FIELD_TYPES } from './domain/field-catalog';
@@ -333,11 +334,17 @@ type ComboAdvancedProps = {
   set: (key: string, value: unknown) => void;
   allFieldPaths: PathRef[];
   ownerPath: string;
+  /** Irmãos no mesmo grupo (918OBJ / 918ARR_OBJ) para displayField. */
+  siblingFields?: SchemaField[];
 };
 
-export function ComboConditionalFields({ draft, set, allFieldPaths, ownerPath }: ComboAdvancedProps) {
+export function ComboConditionalFields({ draft, set, allFieldPaths, ownerPath, siblingFields = [] }: ComboAdvancedProps) {
   if (draft.fieldtype !== '918LKB') return null;
+  const nested = ownerPath.includes('.');
   const filters: string[] = (draft as SchemaField & { afterLookup?: { filters?: string[] } }).afterLookup?.filters ?? [];
+  const labelSiblingOptions = siblingFields.filter(
+    (s) => s.name !== draft.name && s.fieldtype === '918TX',
+  );
 
   const parentOptions = useMemo<FilterParentOption[]>(() => {
     const byName = new Map<string, { name: string; paths: string[]; alias: string }>();
@@ -376,6 +383,25 @@ export function ComboConditionalFields({ draft, set, allFieldPaths, ownerPath }:
         multiline
         minRows={2}
       />
+      {nested && fieldHasRemoteList(draft) && (
+        <Autocomplete
+          freeSolo
+          options={labelSiblingOptions.map((s) => s.name)}
+          value={(draft as SchemaField & { displayField?: string }).displayField ?? ''}
+          onChange={(_, value) => set('displayField', typeof value === 'string' && value.trim() ? value.trim() : undefined)}
+          onInputChange={(_, value) => {
+            if (value === '') set('displayField', undefined);
+          }}
+          renderInput={(params) => (
+            <TextField
+              {...params}
+              label="displayField (rótulo na grade)"
+              helperText={`Irmão 918TX que o Admin grava com o texto do combo. Sugestão: ${suggestNestedLookupDisplayFieldName(String(draft.name ?? ''))}`}
+            />
+          )}
+          slotProps={{ popper: dialogPopper.popper }}
+        />
+      )}
       <Autocomplete
         multiple
         options={parentOptions}

@@ -1,7 +1,21 @@
 import { useEffect, useMemo, useState } from 'react';
 import { json } from '@codemirror/lang-json';
 import CodeMirror from '@uiw/react-codemirror';
-import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Stack, Typography } from '@mui/material';
+import {
+  Alert,
+  Box,
+  Button,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  Divider,
+  FormControlLabel,
+  Stack,
+  Switch,
+  Typography,
+} from '@mui/material';
+import ViewColumnRounded from '@mui/icons-material/ViewColumnRounded';
 import AddRounded from '@mui/icons-material/AddRounded';
 import DeleteOutlineRounded from '@mui/icons-material/DeleteOutlineRounded';
 import SettingsEthernetRounded from '@mui/icons-material/SettingsEthernetRounded';
@@ -23,7 +37,9 @@ import {
   fieldParityAcrossContexts,
   hasNestedLookupDisplayLabelSibling,
   isNestedLookupDisplayLabelSibling,
+  resolveNestedLookupDisplayLabelSibling,
   NESTED_LKB_MISSING_LABEL_SIBLING,
+  NESTED_LKB_GRID_MISLEADING,
   type ProgramDocument,
 } from '@schema/shared';
 import { FieldCopyCoverageHint } from './FieldCopyCoverageHint';
@@ -57,6 +73,8 @@ type Props = {
   copyCoverage?: FieldCopyCoverage | null;
   sourceContextLabel?: string;
   onAlignContext?: (contextId: string, fieldPath: string) => void;
+  /** Listagem / aba de página: toggles rápidos para grade e busca (Admin Plus GET /list). */
+  contextKind?: EditorContext['kind'];
 };
 
 const container = (field: SchemaField) => ['918OBJ', '918ARR_OBJ'].includes(field.fieldtype);
@@ -89,7 +107,10 @@ export function FieldInspector({
   copyCoverage,
   sourceContextLabel,
   onAlignContext,
+  contextKind,
 }: Props) {
+  const listDisplayContext = contextKind === 'list' || contextKind === 'page-tab';
+  const patchField = (patch: Partial<SchemaField>) => onApply({ ...field, ...patch }, []);
   const editorExtensions = useMemo(() => jsonExtensions, []);
   const [text, setText] = useState(() => JSON.stringify(field, null, 2));
   const [dirty, setDirty] = useState(false);
@@ -243,6 +264,73 @@ export function FieldInspector({
       {FIELD_TYPES[field.fieldtype]?.label ?? 'Tipo desconhecido'} · <span className="mono">{field.fieldtype}</span>
       {path.includes('.') && <><br />Campo filho — modos próprios valem no Admin Plus; sem insertmode/editmode gravados, herda o grupo pai.</>}
     </Alert>
+    {listDisplayContext && (
+      <Box sx={{ border: 1, borderColor: 'divider', borderRadius: 1, p: 1.5 }}>
+        <Stack direction="row" alignItems="center" gap={0.75} mb={1}>
+          <ViewColumnRounded fontSize="small" color="action" />
+          <Typography variant="subtitle2">Listagem (GET /list · ngx-table)</Typography>
+        </Stack>
+        <Typography variant="caption" color="text.secondary" display="block" mb={1.5}>
+          Só altera colunas e filtros da grade; não muda o formulário INSERT/UPDATE.
+        </Typography>
+        <Stack spacing={0.75}>
+          <FormControlLabel
+            sx={{
+              ml: 0,
+              mr: 0,
+              width: '100%',
+              alignItems: 'flex-start',
+              '& .MuiFormControlLabel-label': { lineHeight: 1.45, pt: '9px' },
+            }}
+            control={
+              <Switch
+                checked={!!field.grid}
+                onChange={(e) => patchField({ grid: e.target.checked })}
+              />
+            }
+            label="Exibir coluna na grade (grid)"
+          />
+          <FormControlLabel
+            sx={{
+              ml: 0,
+              mr: 0,
+              width: '100%',
+              alignItems: 'flex-start',
+              '& .MuiFormControlLabel-label': { lineHeight: 1.45, pt: '9px' },
+            }}
+            control={
+              <Switch
+                checked={!!field.search}
+                onChange={(e) => patchField({ search: e.target.checked })}
+              />
+            }
+            label="Entra no filtro avançado (search)"
+          />
+          <FormControlLabel
+            sx={{
+              ml: 0,
+              mr: 0,
+              width: '100%',
+              alignItems: 'flex-start',
+              '& .MuiFormControlLabel-label': { lineHeight: 1.45, pt: '9px' },
+            }}
+            control={
+              <Switch
+                checked={!!field.primary}
+                disabled={!!siblingFields.find((x) => x.primary === true && x.name !== field.name)}
+                onChange={(e) => patchField({ primary: e.target.checked })}
+              />
+            }
+            label="Chave do registro (primary)"
+          />
+        </Stack>
+        {path.includes('.') && field.fieldtype === '918LKB' && fieldHasRemoteList(field) && !!field.grid && (
+          <Alert severity="info" sx={{ mt: 1.5 }}>
+            {NESTED_LKB_GRID_MISLEADING}
+          </Alert>
+        )}
+      </Box>
+    )}
     {parityRows.length > 1 && (
       <Alert severity="info" variant="outlined">
         <Typography variant="subtitle2" gutterBottom>Paridade entre listas (mesmo caminho)</Typography>
@@ -274,6 +362,14 @@ export function FieldInspector({
     <Box className="property-summary">
       <Typography variant="caption" color="text.secondary">RÓTULO · alias</Typography><Typography>{field.alias || '—'}</Typography>
       <Typography variant="caption" color="text.secondary">OBRIGATÓRIO · required</Typography><Typography>{field.required ? 'Sim' : 'Não'}</Typography>
+      {listDisplayContext && (
+        <>
+          <Typography variant="caption" color="text.secondary">GRADE · grid</Typography>
+          <Typography>{field.grid ? 'Sim (coluna)' : 'Não'}</Typography>
+          <Typography variant="caption" color="text.secondary">BUSCA · search</Typography>
+          <Typography>{field.search ? 'Sim' : 'Não'}</Typography>
+        </>
+      )}
       <Typography variant="caption" color="text.secondary">ABAS · tabs</Typography><Typography>{field.tabs?.join(', ') || 'Nenhuma'}</Typography>
       <Typography variant="caption" color="text.secondary">MODOS · insertmode / editmode</Typography>
       <Typography>
@@ -298,10 +394,11 @@ export function FieldInspector({
             <>
               Este LKB grava só o id no documento. A grade usa o irmão TX:{' '}
               <Box component="span" className="mono">
-                {siblingFields
-                  .filter((s) => s.name !== field.name && isNestedLookupDisplayLabelSibling(s))
-                  .map((s) => s.name)
-                  .join(', ')}
+                {resolveNestedLookupDisplayLabelSibling(field, siblingFields)?.name ??
+                  siblingFields
+                    .filter((s) => s.name !== field.name && isNestedLookupDisplayLabelSibling(s))
+                    .map((s) => s.name)
+                    .join(', ')}
               </Box>
               .
             </>
